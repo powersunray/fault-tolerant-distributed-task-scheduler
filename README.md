@@ -10,12 +10,68 @@ Distributed Systems Mini Project — HCMUT.
 
 ## Project
 
-Design and Implementation of a Fault-Tolerant Distributed Task Scheduler with Automatic Leader Election and Failure Recovery.
+**Design and Implementation of a Fault-Tolerant Distributed Task Scheduler with Automatic Leader Election and Failure Recovery**
 
-## Documentation
+Internal code-freeze target: **25/11/2026**  
+Official submission deadline: **12/12/2026**
 
-See [`docs/TECHNICAL_SPEC.md`](docs/TECHNICAL_SPEC.md) for the current technical specification.
+## Start here
 
-## Status
+New contributors should read these documents in order:
 
-Pre-implementation / repository setup.
+1. [Developer Onboarding & Run Guide](docs/ONBOARDING.md)
+2. [Current Implementation Status](docs/CURRENT_STATUS.md)
+3. [Architecture](docs/ARCHITECTURE.md)
+4. [Technical Specification](docs/TECHNICAL_SPEC.md)
+5. [Team Implementation Plan](docs/TEAM_PLAN.md)
+6. [gRPC / Protobuf contract](common/src/main/proto/scheduler.proto)
+
+## Current baseline
+
+The repository currently provides:
+
+- Java 21 + Maven multi-module build;
+- Protobuf/gRPC code generation;
+- Client -> Scheduler `SubmitTask` smoke test;
+- Scheduler -> Worker `AssignTask` smoke test;
+- executable shaded JARs;
+- Docker Compose baseline with one scheduler and three workers.
+
+This is an **infrastructure / communication baseline**, not the finished scheduler.
+
+## Quick build
+
+```bash
+mvn clean package -DskipTests
+```
+
+## Quick run
+
+```bash
+docker compose build
+docker compose up
+```
+
+In another terminal:
+
+```bash
+docker compose ps
+```
+
+Stop:
+
+```bash
+docker compose down
+```
+
+For macOS Apple Silicon and Windows setup details, manual RPC smoke tests, troubleshooting, and Git workflow, see [docs/ONBOARDING.md](docs/ONBOARDING.md).
+
+## Development workflow
+
+- `main`: stable milestone baseline
+- `develop`: integration branch
+- feature work: branch from `develop`, then open PR back to `develop`
+
+Do not implement features directly on `main`.
+
+Task ownership and target dates are defined in [docs/TEAM_PLAN.md](docs/TEAM_PLAN.md) and tracked as GitHub Issues.

@@ -11,7 +11,7 @@
 
     <modules>
         <module>common</module>
-        <module>leader</module>
+        <module>scheduler-node</module>
         <module>worker</module>
         <module>client</module>
     </modules>

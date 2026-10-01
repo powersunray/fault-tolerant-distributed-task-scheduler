@@ -1,0 +1,113 @@
+# Architecture
+
+## Final topology
+
+The final project architecture is a **3-node scheduler cluster plus a separate worker pool**.
+
+This matches the current Maven module boundaries (`scheduler-node` and `worker`) and keeps coordination/replication concerns separate from task execution.
+
+```text
+                         Client
+                           |
+                    gRPC submit/query
+                           |
+             +-------------+-------------+
+             |             |             |
+             v             v             v
+        Scheduler-1   Scheduler-2   Scheduler-3
+        FOLLOWER /    FOLLOWER /    FOLLOWER /
+        CANDIDATE /   CANDIDATE /   CANDIDATE /
+        LEADER        LEADER        LEADER
+             \             |             /
+              \---- election / replication ----/
+                           |
+                    current Leader only
+                           |
+              +------------+------------+
+              |            |            |
+              v            v            v
+           Worker-1     Worker-2     Worker-3
+```
+
+Only one scheduler is the valid leader for a term. The leader accepts scheduler-state mutations and dispatches tasks. Followers participate in election and scheduler-state replication.
+
+Workers do not participate in leader election. They register with the current leader, receive tasks, execute them, send heartbeats, and report results.
+
+## Current Docker baseline
+
+As of the setup baseline, `docker-compose.yml` starts:
+
+- one scheduler container on port 50051;
+- worker-1 on port 50061;
+- worker-2 on port 50062;
+- worker-3 on port 50063.
+
+This is intentionally only a communication/deployment baseline. It will later be expanded to three scheduler containers when leader election work begins.
+
+## Core communication paths
+
+### Client -> Scheduler
+
+Defined by `ClientSchedulerService`.
+
+Current smoke test:
+- client calls `SubmitTask`;
+- scheduler generates a UUID;
+- scheduler returns `PENDING` and the static leader ID `scheduler-1`.
+
+This is not yet a real task queue.
+
+### Scheduler -> Worker
+
+Defined by `SchedulerWorkerService`.
+
+Current smoke test:
+- scheduler sends `TaskAssignmentRequest`;
+- worker logs the task;
+- worker returns `accepted=true`.
+
+The worker does not yet execute real task logic.
+
+### Worker -> Scheduler
+
+Defined by `WorkerSchedulerService`.
+
+Planned responsibilities:
+- worker registration;
+- worker heartbeat;
+- task result reporting.
+
+### Scheduler <-> Scheduler
+
+Defined by `SchedulerCoordinationService`.
+
+Planned responsibilities:
+- leader heartbeat;
+- vote requests;
+- scheduler-state replication.
+
+The current RPC definitions are a baseline contract and may be extended when election and replicated-log implementation starts. Any breaking `.proto` change must be reviewed by the whole team.
+
+## Failure model
+
+Core scope assumes crash-stop / crash-recovery failures, not Byzantine behavior.
+
+The project uses timeout-based **failure suspicion**. A timeout does not prove physical failure; it only causes the system to suspect a node and begin the relevant recovery action.
+
+## Final correctness goals
+
+The final system should demonstrate:
+
+- one valid scheduler leader per election term;
+- task state replicated to a majority before being treated as committed;
+- worker failure detection and unfinished-task reassignment;
+- leader failure detection and automatic re-election;
+- stale task results rejected using task attempt numbers;
+- duplicate client submissions deduplicated by an idempotency key;
+- restarted scheduler follower catching up before participating normally.
+
+## Clarification relative to TECHNICAL_SPEC v1.0
+
+`TECHNICAL_SPEC.md` was written before the repository modules were finalized and describes scheduler-capable nodes as also containing worker executors.
+
+For implementation, this document defines the chosen module topology: **scheduler nodes and workers are separate processes**. The distributed-systems semantics remain the same; only process/module boundaries are clarified.

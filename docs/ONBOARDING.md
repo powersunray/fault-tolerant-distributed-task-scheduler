@@ -1,0 +1,260 @@
+# Developer Onboarding and Run Guide
+
+This guide is for all three team members on macOS Apple Silicon and Windows.
+
+## 1. Prerequisites
+
+Install:
+
+- Git
+- JDK 21
+- Apache Maven 3.9+
+- Docker Desktop with Docker Compose v2
+
+A separate `protoc` installation is not required. Maven downloads the required Protobuf/gRPC generators.
+
+## 2. Clone
+
+```bash
+git clone https://github.com/powersunray/fault-tolerant-distributed-task-scheduler.git
+cd fault-tolerant-distributed-task-scheduler
+```
+
+## 3. Verify environment
+
+Run:
+
+```bash
+java -version
+javac -version
+mvn -version
+docker --version
+docker compose version
+```
+
+Required result:
+
+- `java` and `javac` report Java 21;
+- **Maven must also report Java 21**;
+- Docker Desktop must be running before Docker commands are used.
+
+### macOS Apple Silicon
+
+If another JDK is the default:
+
+```bash
+export JAVA_HOME=$(/usr/libexec/java_home -v 21)
+export PATH="$JAVA_HOME/bin:$PATH"
+```
+
+Then rerun `java -version` and `mvn -version`.
+
+The project uses gRPC Java 1.84.0 because its macOS generator artifact contains native arm64 support.
+
+### Windows
+
+Use a JDK 21 distribution such as Microsoft OpenJDK, Eclipse Temurin, or Oracle JDK.
+
+In PowerShell / Command Prompt, verify `JAVA_HOME` points to the JDK 21 installation and that `%JAVA_HOME%\bin` is on `PATH`.
+
+The simplest check is:
+
+```powershell
+java -version
+javac -version
+mvn -version
+```
+
+If Maven reports a different Java version, fix `JAVA_HOME` in Windows Environment Variables before continuing.
+
+Docker Desktop with the WSL2 backend is recommended.
+
+## 4. Build the whole repository
+
+From repository root:
+
+```bash
+mvn clean package -DskipTests
+```
+
+Expected Maven reactor modules:
+
+```text
+fault-tolerant-distributed-task-scheduler
+common
+scheduler-node
+worker
+client
+```
+
+Expected final result:
+
+```text
+BUILD SUCCESS
+```
+
+This command also:
+
+- compiles `scheduler.proto`;
+- generates Protobuf message classes;
+- generates gRPC stubs;
+- builds scheduler and worker shaded JARs.
+
+## 5. Run the Docker baseline
+
+First build the JARs:
+
+```bash
+mvn clean package -DskipTests
+```
+
+Then:
+
+```bash
+docker compose build
+docker compose up
+```
+
+Current expected services:
+
+```text
+scheduler-1 -> localhost:50051
+worker-1    -> localhost:50061
+worker-2    -> localhost:50062
+worker-3    -> localhost:50063
+```
+
+In another terminal:
+
+```bash
+docker compose ps
+```
+
+Stop everything:
+
+```bash
+docker compose down
+```
+
+Exit code 143 during normal Compose shutdown is expected for Java processes terminated by SIGTERM.
+
+## 6. Run the current RPC smoke tests manually
+
+For module-by-module Maven execution, first install local project artifacts:
+
+```bash
+mvn install -DskipTests
+```
+
+### Client -> Scheduler
+
+Terminal A:
+
+```bash
+cd scheduler-node
+mvn org.codehaus.mojo:exec-maven-plugin:3.5.0:java \
+  -Dexec.mainClass=vn.edu.hcmut.distsys.scheduler.SchedulerServer
+```
+
+Terminal B from repository root:
+
+```bash
+cd client
+mvn org.codehaus.mojo:exec-maven-plugin:3.5.0:java \
+  -Dexec.mainClass=vn.edu.hcmut.distsys.client.TaskClient
+```
+
+Expected client output includes:
+
+```text
+Task submitted successfully
+status=PENDING
+leaderId=scheduler-1
+```
+
+### Scheduler -> Worker
+
+Terminal A:
+
+```bash
+cd worker
+mvn org.codehaus.mojo:exec-maven-plugin:3.5.0:java \
+  -Dexec.mainClass=vn.edu.hcmut.distsys.worker.WorkerServer
+```
+
+Terminal B:
+
+```bash
+cd scheduler-node
+mvn org.codehaus.mojo:exec-maven-plugin:3.5.0:java \
+  -Dexec.mainClass=vn.edu.hcmut.distsys.scheduler.WorkerRpcSmokeClient
+```
+
+Expected scheduler-side output:
+
+```text
+[Scheduler] Worker ACK accepted=true
+```
+
+## 7. Before starting a feature
+
+Always update your local branches:
+
+```bash
+git checkout develop
+git pull origin develop
+git checkout -b feature/<task-id>-<short-name>
+```
+
+Example:
+
+```bash
+git checkout -b feature/BIEU-01-worker-registration
+```
+
+Do not implement features directly on `main`.
+
+Before opening a pull request:
+
+```bash
+mvn clean package
+git status
+```
+
+The build must pass and generated `target/` files must not be committed.
+
+## 8. Pull-request rules
+
+- one tracked task per feature branch when practical;
+- PR target: `develop`;
+- at least one teammate reviews non-trivial changes;
+- protocol changes require all members to agree;
+- PR description must include how the change was tested;
+- merge `develop` to `main` only at stable milestones.
+
+## 9. First troubleshooting checks
+
+If Maven fails:
+
+```bash
+mvn -version
+```
+
+Confirm it uses Java 21.
+
+If a module run says `common:1.0-SNAPSHOT` is missing:
+
+```bash
+mvn install -DskipTests
+```
+
+from repository root.
+
+If Docker build says a JAR is missing:
+
+```bash
+mvn clean package -DskipTests
+docker compose build
+```
+
+If ports 50051 or 50061-50063 are already used, stop the conflicting process/container before retrying.

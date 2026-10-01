@@ -15,16 +15,34 @@ Distributed Systems Mini Project — HCMUT.
 Internal code-freeze target: **25/11/2026**  
 Official submission deadline: **12/12/2026**
 
-## Start here
+## Documentation Guide
 
-New contributors should read these documents in order:
+Use this reading order when joining the project or returning after a break:
 
-1. [Developer Onboarding & Run Guide](docs/ONBOARDING.md)
-2. [Current Implementation Status](docs/CURRENT_STATUS.md)
-3. [Architecture](docs/ARCHITECTURE.md)
-4. [Technical Specification](docs/TECHNICAL_SPEC.md)
-5. [Team Implementation Plan](docs/TEAM_PLAN.md)
-6. [gRPC / Protobuf contract](common/src/main/proto/scheduler.proto)
+1. [Developer Onboarding & Run Guide](docs/ONBOARDING.md)  
+   Environment setup, Java/Maven/Docker checks, build/run commands, macOS Apple Silicon and Windows notes, troubleshooting, and day-to-day developer setup.
+
+2. [Current Implementation Status](docs/CURRENT_STATUS.md)  
+   What the repository already does, which classes are still smoke-test placeholders, temporary hard-coded values, and what has not been implemented yet.
+
+3. [Architecture](docs/ARCHITECTURE.md)  
+   Final process topology, scheduler-cluster vs worker-pool separation, communication paths, responsibilities, and failure-model overview.
+
+4. [Technical Specification](docs/TECHNICAL_SPEC.md)  
+   Full project scope and technical design: task semantics, leader election, replication, majority commit, failure recovery, safety/liveness goals, testing strategy, demo plan, and limitations.
+
+5. [Team Implementation Plan](docs/TEAM_PLAN.md)  
+   Internal work allocation for Nam, Biểu, and Huy, task IDs, dependencies, acceptance criteria, milestones, and target dates.
+
+6. [Contributing Guide](CONTRIBUTING.md)  
+   Required Git workflow, branch naming, pull-request rules, build requirements, shared-contract rules, conflict avoidance, and definition of done.
+
+7. [gRPC / Protobuf Contract](common/src/main/proto/scheduler.proto)  
+   Shared RPC services and message definitions used across client, scheduler, and worker modules.
+
+After that, read the Java source files for the subsystem assigned to you.
+
+> For a quick project overview, a lecturer or reviewer can usually start with this README, then read `docs/ARCHITECTURE.md` and `docs/TECHNICAL_SPEC.md`.
 
 ## Current baseline
 
@@ -35,7 +53,9 @@ The repository currently provides:
 - Client -> Scheduler `SubmitTask` smoke test;
 - Scheduler -> Worker `AssignTask` smoke test;
 - executable shaded JARs;
-- Docker Compose baseline with one scheduler and three workers.
+- Docker Compose baseline with one scheduler and three workers;
+- GitHub Actions CI for Java 21 Maven verification;
+- PR template and contribution workflow.
 
 This is an **infrastructure / communication baseline**, not the finished scheduler.
 
@@ -43,6 +63,12 @@ This is an **infrastructure / communication baseline**, not the finished schedul
 
 ```bash
 mvn clean package -DskipTests
+```
+
+For the same verification command used by CI:
+
+```bash
+mvn clean verify
 ```
 
 ## Quick run
@@ -68,10 +94,21 @@ For macOS Apple Silicon and Windows setup details, manual RPC smoke tests, troub
 
 ## Development workflow
 
-- `main`: stable milestone baseline
-- `develop`: integration branch
-- feature work: branch from `develop`, then open PR back to `develop`
+```text
+feature / fix / docs branch
+          ↓ Pull Request
+       develop
+          ↓ stable milestone PR
+         main
+```
 
-Do not implement features directly on `main`.
+- `main`: stable milestone baseline;
+- `develop`: integration branch;
+- normal feature work starts from the latest `develop`;
+- normal feature PRs target `develop`;
+- do not implement features directly on `main` or `develop`;
+- do not merge while CI is failing.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
 
 Task ownership and target dates are defined in [docs/TEAM_PLAN.md](docs/TEAM_PLAN.md) and tracked as GitHub Issues.

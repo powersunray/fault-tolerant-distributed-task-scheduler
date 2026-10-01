@@ -5,7 +5,7 @@
 **Team:** Nguyen Viet Nam (2352780), Tran Lam Bieu (2352116), Ho Minh Huy (2352378)  
 **Target code freeze:** 2026-11-25  
 **Official submission deadline:** 2026-12-12  
-**Document status:** Technical Specification v1.0 — pre-implementation
+**Document status:** Technical Specification v1.1 — implementation baseline aligned with repository as of 2026-10-01
 
 ---
 
@@ -208,17 +208,27 @@ Every node knows the addresses and IDs of all other scheduler-capable nodes.
 
 Minimum recommended cluster size: **3 nodes**.
 
-### 5.4 Node roles
+### 5.4 Scheduler and worker process roles
 
-Every scheduler-capable node can be in exactly one coordination role:
+The implementation uses **separate scheduler-node and worker processes**.
+
+Every scheduler node can be in exactly one coordination role:
 
 - `FOLLOWER`
 - `CANDIDATE`
 - `LEADER`
 
-Each node also contains a worker executor. The leader normally avoids assigning new tasks to itself unless configured otherwise, so follower nodes act as the main workers.
+Scheduler nodes participate in leader election, scheduler-state replication, majority commit, client coordination, and task dispatch.
 
-This allows any surviving node to become the new leader after a failure without requiring a separate coordinator machine.
+Workers do **not** participate in scheduler leader election. Workers register with the current scheduler leader, send worker heartbeats, execute assigned tasks, and report results.
+
+The final core topology is:
+
+- at least **3 scheduler nodes** for quorum-based election and replicated scheduler state;
+- at least **3 worker processes** for task execution and worker-failure recovery;
+- one client process/tool for submission and status queries.
+
+This separation matches the actual Maven modules `scheduler-node` and `worker` and makes coordination/replication concerns independent from task execution.
 
 ---
 
@@ -233,29 +243,32 @@ This allows any surviving node to become the new leader after a failure without 
                                 gRPC
                                   |
                                   v
-                    +---------------------------+
-                    |      Current Leader       |
-                    |---------------------------|
-                    | Scheduler                 |
-                    | Replicated Task Log       |
-                    | Task State Machine        |
-                    | Failure Detector          |
-                    | Worker Registry           |
-                    +------------+--------------+
-                                 |
-               AppendEntries / Heartbeats / Task RPC
-                 +---------------+---------------+
-                 |                               |
-                 v                               v
-       +-------------------+           +-------------------+
-       |    Follower 1     |           |    Follower 2     |
-       |-------------------|           |-------------------|
-       | Replicated Log    |           | Replicated Log    |
-       | Worker Executor   |           | Worker Executor   |
-       +-------------------+           +-------------------+
+           +---------------- Scheduler Cluster ----------------+
+           |                    |                    |
+           v                    v                    v
+   +---------------+    +---------------+    +---------------+
+   | Scheduler 1   |    | Scheduler 2   |    | Scheduler 3   |
+   | F/C/L role    |    | F/C/L role    |    | F/C/L role    |
+   | Replicated    |<-->| Replicated    |<-->| Replicated    |
+   | task state    |    | task state    |    | task state    |
+   +-------+-------+    +---------------+    +---------------+
+           |
+           | current leader dispatches tasks
+           v
+        +---------------------- Worker Pool ----------------------+
+        |                         |                         |
+        v                         v                         v
+  +-------------+           +-------------+           +-------------+
+  | Worker 1    |           | Worker 2    |           | Worker 3    |
+  | Execute     |           | Execute     |           | Execute     |
+  | Heartbeat   |           | Heartbeat   |           | Heartbeat   |
+  | Report      |           | Report      |           | Report      |
+  +-------------+           +-------------+           +-------------+
 ```
 
-A follower may later become candidate and then leader.
+A scheduler follower may later become candidate and then leader. Workers remain execution processes and never become scheduler leaders.
+
+The current Docker baseline starts one scheduler and three workers only; it is intentionally an infrastructure baseline. It will be expanded to three scheduler containers during the leader-election phase.
 
 ---
 
@@ -285,21 +298,24 @@ Responsibilities:
 - requeue tasks from failed workers;
 - reject stale task results.
 
-### 7.3 Follower
+### 7.3 Scheduler Follower
 
 Responsibilities:
 
-- receive heartbeats and replicated log entries;
+- receive scheduler heartbeats and replicated log entries;
 - maintain local replicated scheduler state;
 - vote during election;
 - become candidate on election timeout;
-- execute assigned tasks through worker executor;
 - rejoin and catch up after restart.
 
-### 7.4 Worker Executor
+A scheduler follower does not execute worker tasks.
+
+### 7.4 Worker
 
 Responsibilities:
 
+- register with the current scheduler leader;
+- send periodic worker heartbeats;
 - accept a task assignment;
 - execute deterministic demo tasks;
 - return result with `taskId` and `attempt`;
@@ -752,45 +768,34 @@ A web dashboard is unnecessary for the core project; Docker logs plus a CLI stat
 
 ## 18. Repository Structure
 
-Recommended Maven multi-module structure:
+Current Maven multi-module structure:
 
 ```text
 fault-tolerant-distributed-task-scheduler/
 ├── README.md
 ├── pom.xml
-├── compose.yaml
+├── docker-compose.yml
 ├── .gitignore
 ├── docs/
 │   ├── TECHNICAL_SPEC.md
-│   ├── architecture.md
-│   ├── protocol.md
-│   ├── test-plan.md
-│   └── experiment-results.md
-├── proto/
-│   └── src/main/proto/
-│       └── scheduler.proto
+│   ├── ARCHITECTURE.md
+│   ├── CURRENT_STATUS.md
+│   ├── ONBOARDING.md
+│   └── TEAM_PLAN.md
 ├── common/
-│   └── src/...
-├── node/
-│   └── src/...
-├── client/
-│   └── src/...
-├── integration-tests/
-│   └── src/...
-├── scripts/
-│   ├── start-cluster.sh
-│   ├── stop-cluster.sh
-│   ├── kill-node.sh
-│   └── demo-failover.sh
-└── docker/
-    └── Dockerfile
+│   ├── pom.xml
+│   └── src/main/proto/scheduler.proto
+├── scheduler-node/
+│   ├── Dockerfile
+│   └── src/main/java/...
+├── worker/
+│   ├── Dockerfile
+│   └── src/main/java/...
+└── client/
+    └── src/main/java/...
 ```
 
-This specification should be committed as:
-
-```text
-docs/TECHNICAL_SPEC.md
-```
+Additional test/scripts directories may be introduced as implementation progresses.
 
 ---
 
@@ -941,12 +946,18 @@ Results should be reported with the actual machine and Docker configuration used
 
 ### Phase 0 — Specification and setup: 01/10-07/10
 
-- freeze core scope;
-- create repository;
-- Maven modules;
-- Protobuf contracts;
-- Docker Compose skeleton;
-- CI/basic test pipeline.
+Current status as of 01/10:
+
+- [x] freeze core scope;
+- [x] create repository;
+- [x] Maven modules;
+- [x] baseline Protobuf/gRPC contracts;
+- [x] Client -> Scheduler RPC smoke test;
+- [x] Scheduler -> Worker RPC smoke test;
+- [x] Docker Compose baseline with 1 scheduler + 3 workers;
+- [x] cross-platform onboarding and team work plan;
+- [ ] CI/basic test pipeline;
+- [ ] expand Compose to 3 scheduler nodes during coordination implementation.
 
 ### Phase 1 — Basic scheduler: 08/10-19/10
 
@@ -1072,16 +1083,18 @@ Unless the team explicitly revises this document, the following are considered a
 
 ---
 
-## 27. Next Step After This Document
+## 27. Current Implementation Handoff
 
-Before feature implementation begins:
+The repository setup baseline is complete. Feature implementation is now split across the team and tracked in `docs/TEAM_PLAN.md` and GitHub Issues.
 
-1. create GitHub repository;
-2. commit this file as `docs/TECHNICAL_SPEC.md`;
-3. create Maven multi-module skeleton;
-4. define `scheduler.proto` from Sections 13-14;
-5. create Docker Compose with three placeholder nodes;
-6. create GitHub Issues/Milestones from Section 23;
-7. only then divide implementation ownership among the three members.
+Before coding, every contributor should read:
 
-The task split should follow module boundaries while keeping integration responsibility shared across the team.
+1. `README.md`;
+2. `docs/ONBOARDING.md`;
+3. `docs/CURRENT_STATUS.md`;
+4. `docs/ARCHITECTURE.md`;
+5. this technical specification;
+6. `docs/TEAM_PLAN.md`;
+7. `common/src/main/proto/scheduler.proto`.
+
+Development branches are created from `develop` and merged back through pull requests. `main` is reserved for stable milestones.

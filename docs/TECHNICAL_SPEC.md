@@ -1,0 +1,1087 @@
+# Fault-Tolerant Distributed Task Scheduler — Technical Specification
+
+**Project:** Design and Implementation of a Fault-Tolerant Distributed Task Scheduler with Automatic Leader Election and Failure Recovery  
+**Course:** Distributed Systems — HCMUT  
+**Team:** Nguyen Viet Nam (2352780), Tran Lam Bieu (2352116), Ho Minh Huy (2352378)  
+**Target code freeze:** 2026-11-25  
+**Official submission deadline:** 2026-12-12  
+**Document status:** Technical Specification v1.0 — pre-implementation
+
+---
+
+## 1. Purpose
+
+This document defines the implementation scope, system model, architecture, communication protocol, leader-election mechanism, replicated task-state model, failure-recovery behavior, testing plan, and acceptance criteria for the mini project.
+
+The project is intentionally scoped as a **small but technically meaningful distributed system**, not as a production scheduler. The priority is to demonstrate core Distributed Systems concepts correctly and visibly:
+
+- RPC-based communication;
+- partial failure and timeout-based failure detection;
+- automatic leader election;
+- replicated scheduler state;
+- task reassignment after node failure;
+- retry, idempotence, and duplicate suppression;
+- crash recovery and continued execution.
+
+---
+
+## 2. Course-Grounded Design Decisions
+
+The design is based on the concepts covered in the course slides.
+
+### 2.1 Leader election
+
+The Coordination chapter defines two essential properties for leader election:
+
+- **Safety:** at most one leader at a given time;
+- **Liveness:** the election eventually completes.
+
+The same chapter presents the Bully algorithm, where processes have unique IDs and higher-ID processes take priority during an election.
+
+### 2.2 Why this project will not use plain Bully as the final protocol
+
+Bully is a useful baseline and may be implemented in an isolated experiment, but the final scheduler will use a **Raft-inspired election mechanism** because the Consensus chapter directly introduces:
+
+- follower / candidate / leader roles;
+- election terms;
+- heartbeat timeouts;
+- one vote per node per term;
+- majority quorum for electing a leader;
+- the need to prevent split-brain behavior.
+
+The project does **not** claim to implement full production-grade Raft. It implements the subset required for:
+
+1. leader election;
+2. leader heartbeats;
+3. replicated scheduler-state log;
+4. majority-based commit of scheduler metadata;
+5. follower catch-up after recovery.
+
+Not included: dynamic cluster membership, log compaction/snapshots, Byzantine fault tolerance, advanced persistent-storage guarantees, or formal verification.
+
+### 2.3 Replication and retries
+
+The Replication chapter emphasizes that replicas must remain consistent when data changes, and that retry semantics interact with idempotence and duplicate requests.
+
+Therefore:
+
+- task metadata is replicated across scheduler-capable nodes;
+- task IDs are globally unique;
+- state updates carry monotonically ordered log indices;
+- task attempts carry attempt numbers;
+- repeated client submissions with the same task ID are deduplicated;
+- repeated/stale worker results are ignored safely.
+
+The execution model is therefore best described as:
+
+> **at-least-once task execution with scheduler-side deduplication of task state/results**
+
+The project does not claim true end-to-end exactly-once execution for arbitrary side-effecting tasks.
+
+---
+
+## 3. Scope
+
+### 3.1 Core scope — required for project completion
+
+The final system must support all of the following:
+
+1. Start a fixed cluster of at least **3 scheduler-capable nodes**.
+2. Accept task submissions from a client.
+3. Maintain a replicated task queue/state across the cluster.
+4. Elect exactly one leader per election term using a quorum-based protocol.
+5. Send periodic heartbeats from leader to followers.
+6. Detect leader failure using election timeout.
+7. Detect worker/node failure using missed health acknowledgements / RPC failures.
+8. Assign pending tasks to healthy worker-capable nodes.
+9. Requeue unfinished tasks after worker failure.
+10. Reject stale or duplicate task results.
+11. Continue scheduling after leader failure and re-election.
+12. Allow a restarted node to rejoin as a follower and catch up with committed scheduler state.
+13. Run the cluster reproducibly using Docker Compose.
+14. Provide automated unit and integration tests for major failure scenarios.
+
+### 3.2 Stretch goals — only after core scope is stable
+
+The following are optional and must not delay the core project:
+
+- persistent local write-ahead log;
+- task-state snapshots / log compaction;
+- network-partition fault injection UI/script;
+- simple scheduling policies beyond round-robin;
+- Lamport timestamps for distributed event tracing;
+- web dashboard;
+- performance experiments at larger node counts;
+- separate Bully-election comparison experiment.
+
+### 3.3 Explicit non-goals
+
+The project will not attempt to implement:
+
+- full Kubernetes-style scheduling;
+- full Apache Spark/Hadoop execution semantics;
+- Byzantine fault tolerance;
+- arbitrary dynamic membership;
+- multi-datacenter deployment;
+- distributed transactions across external services;
+- exactly-once execution for non-idempotent external side effects;
+- production security/authentication.
+
+---
+
+## 4. Technology Stack
+
+### 4.1 Language
+
+**Java 21 LTS**
+
+Rationale:
+
+- suitable for concurrent and networked systems;
+- strong gRPC/Protobuf ecosystem;
+- mature testing/tooling;
+- appropriate for backend/distributed-system engineering;
+- reduces project risk compared with learning a new language during the implementation period.
+
+### 4.2 Communication
+
+**gRPC + Protocol Buffers**
+
+Primary reasons:
+
+- directly reflects the RPC concepts studied in the Communication chapter;
+- strongly typed service contracts;
+- explicit request/response message formats;
+- convenient deadlines/timeouts and status handling;
+- appropriate for node-to-node communication.
+
+REST is not required for the core system. A REST gateway may be added only as a stretch goal.
+
+### 4.3 Build and runtime
+
+- Maven multi-module project
+- Docker
+- Docker Compose
+- JUnit 5
+- Awaitility or equivalent library for asynchronous integration assertions
+- SLF4J + Logback for structured logs
+
+Exact dependency versions should be pinned during repository setup.
+
+---
+
+## 5. System Model and Assumptions
+
+### 5.1 Failure model
+
+Core implementation assumes **crash-stop / crash-recovery failures**.
+
+A node may:
+
+- stop responding;
+- crash during task execution;
+- restart later and rejoin.
+
+Byzantine behavior is out of scope.
+
+### 5.2 Timing model
+
+The implementation assumes a **partially synchronous environment** for progress:
+
+- messages may be delayed;
+- timeouts may occasionally fire late;
+- eventually, communication among healthy nodes becomes sufficiently timely for leader election and task scheduling to make progress.
+
+Safety must not depend on exact clock synchronization.
+
+### 5.3 Membership
+
+Core cluster membership is static.
+
+Default configuration:
+
+- `node-1`
+- `node-2`
+- `node-3`
+
+Every node knows the addresses and IDs of all other scheduler-capable nodes.
+
+Minimum recommended cluster size: **3 nodes**.
+
+### 5.4 Node roles
+
+Every scheduler-capable node can be in exactly one coordination role:
+
+- `FOLLOWER`
+- `CANDIDATE`
+- `LEADER`
+
+Each node also contains a worker executor. The leader normally avoids assigning new tasks to itself unless configured otherwise, so follower nodes act as the main workers.
+
+This allows any surviving node to become the new leader after a failure without requiring a separate coordinator machine.
+
+---
+
+## 6. High-Level Architecture
+
+```text
+                         +------------------+
+                         |      Client      |
+                         +--------+---------+
+                                  |
+                           Submit / Query
+                                gRPC
+                                  |
+                                  v
+                    +---------------------------+
+                    |      Current Leader       |
+                    |---------------------------|
+                    | Scheduler                 |
+                    | Replicated Task Log       |
+                    | Task State Machine        |
+                    | Failure Detector          |
+                    | Worker Registry           |
+                    +------------+--------------+
+                                 |
+               AppendEntries / Heartbeats / Task RPC
+                 +---------------+---------------+
+                 |                               |
+                 v                               v
+       +-------------------+           +-------------------+
+       |    Follower 1     |           |    Follower 2     |
+       |-------------------|           |-------------------|
+       | Replicated Log    |           | Replicated Log    |
+       | Worker Executor   |           | Worker Executor   |
+       +-------------------+           +-------------------+
+```
+
+A follower may later become candidate and then leader.
+
+---
+
+## 7. Main Components
+
+### 7.1 Client
+
+Responsibilities:
+
+- submit task;
+- query task status;
+- query current cluster status;
+- follow leader hints when contacting a follower;
+- retry a request using the same `taskId` if the response is lost.
+
+### 7.2 Scheduler / Leader
+
+Responsibilities:
+
+- accept client task submissions;
+- append scheduler-state events to replicated log;
+- commit state changes after quorum acknowledgement;
+- maintain task queue;
+- select healthy workers;
+- dispatch tasks;
+- monitor node liveness;
+- requeue tasks from failed workers;
+- reject stale task results.
+
+### 7.3 Follower
+
+Responsibilities:
+
+- receive heartbeats and replicated log entries;
+- maintain local replicated scheduler state;
+- vote during election;
+- become candidate on election timeout;
+- execute assigned tasks through worker executor;
+- rejoin and catch up after restart.
+
+### 7.4 Worker Executor
+
+Responsibilities:
+
+- accept a task assignment;
+- execute deterministic demo tasks;
+- return result with `taskId` and `attempt`;
+- avoid changing replicated scheduler state directly.
+
+Recommended initial task types:
+
+- `PRIME_COUNT(rangeStart, rangeEnd)`
+- `FIBONACCI(n)` with safe input bounds
+- `SLEEP(durationMs)` only for deterministic failure/testing scenarios
+
+---
+
+## 8. Task Model
+
+### 8.1 Task identity
+
+Each client request must include a globally unique `taskId` (UUID recommended).
+
+A duplicate `SubmitTask` request with the same `taskId` must return the existing task instead of creating a new task.
+
+### 8.2 Task states
+
+```text
+PENDING
+   |
+   v
+ASSIGNED
+   |
+   v
+RUNNING
+   |
+   +-----------> COMPLETED
+   |
+   +-----------> PENDING      (worker failure / retry)
+   |
+   +-----------> FAILED       (retry limit or terminal error)
+```
+
+Recommended task record:
+
+```text
+TaskRecord {
+    taskId
+    taskType
+    payload
+    status
+    attempt
+    assignedNodeId
+    result
+    createdAt
+    updatedAt
+}
+```
+
+### 8.3 Attempt number
+
+Each reassignment increments the `attempt` number.
+
+Example:
+
+```text
+Task A, attempt 1 -> Worker 2
+Worker 2 crashes
+Task A -> PENDING
+Task A, attempt 2 -> Worker 3
+```
+
+If Worker 2 later returns the result for attempt 1, the leader rejects it as stale.
+
+This prevents an old worker response from overwriting the current scheduler state.
+
+---
+
+## 9. Leader Election Protocol
+
+### 9.1 Selected approach
+
+Use a **Raft-inspired quorum-based election**, not plain Bully.
+
+### 9.2 Persistent/replicated election fields
+
+Each node maintains:
+
+```text
+currentTerm
+votedFor
+role
+leaderId
+lastHeartbeatTime
+```
+
+For log-aware voting it also tracks:
+
+```text
+lastLogIndex
+lastLogTerm
+```
+
+### 9.3 Election behavior
+
+1. Every node starts as `FOLLOWER`.
+2. Leader sends periodic heartbeat messages.
+3. If follower does not receive leader heartbeat before its randomized election timeout:
+   - increment `currentTerm`;
+   - become `CANDIDATE`;
+   - vote for itself;
+   - send `RequestVote` RPC to all peers.
+4. A node grants at most one vote per term.
+5. Candidate becomes leader only after receiving votes from a majority of the cluster.
+6. New leader immediately starts heartbeat/AppendEntries messages.
+7. Any node receiving a message with a higher term updates its term and becomes follower.
+8. A candidate that fails to get a majority waits for another randomized timeout and retries.
+
+### 9.4 Voting rule
+
+A vote is granted only if:
+
+- candidate term is not older than receiver term;
+- receiver has not already voted for another node in that term;
+- candidate's replicated log is at least as up-to-date as the receiver's log.
+
+### 9.5 Default timing configuration
+
+Initial local-development defaults:
+
+```text
+heartbeatInterval     = 500 ms
+electionTimeout       = randomized 1500-3000 ms
+workerFailureTimeout  = 3000 ms
+```
+
+All values must be configurable through environment variables or application configuration.
+
+These are engineering defaults, not theoretical guarantees.
+
+---
+
+## 10. Scheduler-State Replication
+
+### 10.1 Replicated log
+
+The leader maintains an ordered log of scheduler events.
+
+Example event types:
+
+```text
+TASK_SUBMITTED
+TASK_ASSIGNED
+TASK_RUNNING
+TASK_COMPLETED
+TASK_REQUEUED
+TASK_FAILED
+```
+
+Each log entry contains:
+
+```text
+LogEntry {
+    index
+    term
+    eventType
+    taskId
+    eventPayload
+}
+```
+
+### 10.2 Replication process
+
+For every scheduler-state change:
+
+1. leader appends log entry locally;
+2. leader sends `AppendEntries` to followers;
+3. followers append the entry if log consistency checks succeed;
+4. leader waits for majority acknowledgement;
+5. entry becomes committed;
+6. committed event is applied to local task state machine;
+7. updated commit index is propagated to followers.
+
+### 10.3 Follower catch-up
+
+A restarted or lagging follower must be able to request/receive missing log entries until its committed scheduler state matches the leader.
+
+Snapshotting is not required in the core scope.
+
+### 10.4 Why majority commit is required
+
+A scheduler-state transition must not be treated as durable merely because the old leader observed it locally. Replicating to a majority makes it possible for the next valid leader to recover committed scheduler state from the surviving quorum.
+
+---
+
+## 11. Failure Detection
+
+### 11.1 Leader failure
+
+Followers use leader heartbeat timeout.
+
+No heartbeat within election timeout -> leader is **suspected** -> start election.
+
+The system should use the wording "suspected failure" in logs/documentation because timeout does not prove physical failure.
+
+### 11.2 Follower/worker failure
+
+The leader marks a node unavailable when:
+
+- heartbeat/AppendEntries acknowledgement is missing for the configured timeout; or
+- task-dispatch RPC fails repeatedly / deadline expires.
+
+Any task assigned to the unavailable worker becomes eligible for requeue.
+
+### 11.3 Recovery
+
+On node restart:
+
+1. node starts as follower;
+2. discovers current term/leader through peer communication;
+3. receives missing replicated log entries;
+4. becomes available for new task assignments only after catch-up.
+
+---
+
+## 12. Task Recovery Semantics
+
+### 12.1 Worker crashes before task completion
+
+Expected behavior:
+
+```text
+Worker failure detected
+        -> assigned task becomes PENDING
+        -> attempt number incremented
+        -> task assigned to another healthy worker
+```
+
+### 12.2 Result arrives after reassignment
+
+Result contains:
+
+```text
+taskId
+attempt
+workerNodeId
+```
+
+Leader accepts result only if the attempt matches the current task attempt and task is not already completed.
+
+Otherwise result is logged and ignored as stale/duplicate.
+
+### 12.3 Leader crashes during scheduling
+
+After a new leader is elected:
+
+1. rebuild task state from committed replicated log;
+2. identify tasks in `ASSIGNED` or `RUNNING` state whose worker ownership cannot be confirmed;
+3. move them to `PENDING` using a new committed event;
+4. reschedule them;
+5. continue normal execution.
+
+Duplicate physical computation is acceptable; duplicate committed task completion is not.
+
+---
+
+## 13. RPC/API Specification
+
+The following service split is recommended.
+
+### 13.1 ClientSchedulerService
+
+```proto
+service ClientSchedulerService {
+  rpc SubmitTask(SubmitTaskRequest) returns (SubmitTaskResponse);
+  rpc GetTaskStatus(GetTaskStatusRequest) returns (GetTaskStatusResponse);
+  rpc GetClusterStatus(GetClusterStatusRequest) returns (GetClusterStatusResponse);
+}
+```
+
+Follower behavior for client RPC:
+
+- return `NOT_LEADER` status;
+- include known `leaderId` / leader address when available.
+
+### 13.2 CoordinationService
+
+```proto
+service CoordinationService {
+  rpc RequestVote(RequestVoteRequest) returns (RequestVoteResponse);
+  rpc AppendEntries(AppendEntriesRequest) returns (AppendEntriesResponse);
+}
+```
+
+`AppendEntries` is used for both:
+
+- heartbeat when no log entries are included;
+- replicated scheduler-state updates when entries are included.
+
+### 13.3 WorkerService
+
+```proto
+service WorkerService {
+  rpc AssignTask(AssignTaskRequest) returns (AssignTaskResponse);
+  rpc ReportTaskResult(TaskResultRequest) returns (TaskResultResponse);
+}
+```
+
+Implementation may combine services into one server process per node while keeping the interfaces logically separated.
+
+---
+
+## 14. Suggested Protobuf Data Model
+
+Illustrative only; exact syntax belongs in `/proto`.
+
+```text
+TaskSpec
+- task_id
+- task_type
+- payload
+
+TaskState
+- task_id
+- status
+- attempt
+- assigned_node_id
+- result
+
+RequestVoteRequest
+- term
+- candidate_id
+- last_log_index
+- last_log_term
+
+RequestVoteResponse
+- term
+- vote_granted
+
+AppendEntriesRequest
+- term
+- leader_id
+- prev_log_index
+- prev_log_term
+- entries[]
+- leader_commit
+
+AppendEntriesResponse
+- term
+- success
+- match_index
+
+AssignTaskRequest
+- task
+- attempt
+
+TaskResultRequest
+- task_id
+- attempt
+- worker_node_id
+- success
+- result
+```
+
+---
+
+## 15. Safety and Liveness Invariants
+
+The implementation and tests should explicitly target the following invariants.
+
+### 15.1 Election safety
+
+For a given term, at most one node becomes leader.
+
+### 15.2 Leader authority
+
+Only the current leader may accept scheduler-state mutations from clients or dispatch new task assignments.
+
+### 15.3 Replicated-state safety
+
+A task-state transition is considered committed only after majority acknowledgement.
+
+### 15.4 Task completion safety
+
+A task may have multiple physical execution attempts, but only the current valid attempt may commit the task's final result.
+
+### 15.5 Duplicate submission safety
+
+Submitting the same `taskId` more than once does not create multiple logical tasks.
+
+### 15.6 Liveness under assumptions
+
+If a majority of nodes are alive and communication eventually stabilizes:
+
+- an election eventually chooses a leader;
+- pending tasks are eventually scheduled to an available worker;
+- cluster operation resumes after a crash.
+
+---
+
+## 16. Network Partition Behavior
+
+The core protocol should be designed so that a partition without a majority cannot elect a valid leader or commit new scheduler-state entries.
+
+For a 3-node cluster:
+
+```text
+Partition A: 2 nodes -> can elect/commit
+Partition B: 1 node  -> cannot elect/commit
+```
+
+Explicit automated partition injection is a stretch goal, but the protocol logic must not assume that all nodes are always mutually reachable.
+
+If an old leader loses contact with a quorum, it must stop committing new state. The implementation may proactively step it down after a configurable quorum-loss timeout.
+
+---
+
+## 17. Logging and Observability
+
+Every important event should be logged in a machine-readable and human-readable form.
+
+Required fields where applicable:
+
+```text
+timestamp
+nodeId
+role
+term
+eventType
+taskId
+attempt
+peerId
+```
+
+Important events:
+
+- `NODE_STARTED`
+- `ROLE_CHANGED`
+- `ELECTION_STARTED`
+- `VOTE_GRANTED`
+- `LEADER_ELECTED`
+- `HEARTBEAT_TIMEOUT`
+- `TASK_SUBMITTED`
+- `TASK_ASSIGNED`
+- `TASK_COMPLETED`
+- `TASK_REQUEUED`
+- `STALE_RESULT_IGNORED`
+- `NODE_UNAVAILABLE`
+- `NODE_REJOINED`
+
+A web dashboard is unnecessary for the core project; Docker logs plus a CLI status command are sufficient.
+
+---
+
+## 18. Repository Structure
+
+Recommended Maven multi-module structure:
+
+```text
+fault-tolerant-distributed-task-scheduler/
+├── README.md
+├── pom.xml
+├── compose.yaml
+├── .gitignore
+├── docs/
+│   ├── TECHNICAL_SPEC.md
+│   ├── architecture.md
+│   ├── protocol.md
+│   ├── test-plan.md
+│   └── experiment-results.md
+├── proto/
+│   └── src/main/proto/
+│       └── scheduler.proto
+├── common/
+│   └── src/...
+├── node/
+│   └── src/...
+├── client/
+│   └── src/...
+├── integration-tests/
+│   └── src/...
+├── scripts/
+│   ├── start-cluster.sh
+│   ├── stop-cluster.sh
+│   ├── kill-node.sh
+│   └── demo-failover.sh
+└── docker/
+    └── Dockerfile
+```
+
+This specification should be committed as:
+
+```text
+docs/TECHNICAL_SPEC.md
+```
+
+---
+
+## 19. Git Workflow
+
+Recommended lightweight workflow for a 3-person team:
+
+```text
+main
+  └── develop
+       ├── feature/<name>
+       ├── feature/<name>
+       └── fix/<name>
+```
+
+Rules:
+
+- no direct feature commits to `main`;
+- feature branches merge to `develop` by pull request;
+- at least one teammate reviews non-trivial PRs;
+- `main` contains stable milestone versions;
+- tag important milestones, for example:
+  - `v0.1-basic-scheduling`
+  - `v0.2-worker-recovery`
+  - `v0.3-leader-election`
+  - `v0.4-state-replication`
+  - `v1.0-final`
+
+---
+
+## 20. Testing Strategy
+
+### 20.1 Unit tests
+
+Required unit-test areas:
+
+- task state-machine transitions;
+- duplicate task submission;
+- stale result rejection;
+- vote-granting rules;
+- term updates;
+- log append/commit rules;
+- worker selection;
+- requeue logic.
+
+### 20.2 Integration tests
+
+All integration tests should run against multiple real node processes/containers.
+
+#### Test A — Normal scheduling
+
+1. start 3 nodes;
+2. elect leader;
+3. submit multiple tasks;
+4. verify all tasks complete;
+5. verify task state is visible on all replicas.
+
+#### Test B — Worker crash during execution
+
+1. submit long-running task;
+2. kill worker executing it;
+3. leader detects worker failure;
+4. task returns to `PENDING`;
+5. task is reassigned;
+6. task eventually reaches `COMPLETED`.
+
+#### Test C — Leader crash
+
+1. start workload;
+2. kill leader;
+3. followers detect timeout;
+4. new leader elected;
+5. pending/running task state recovered;
+6. workload completes.
+
+#### Test D — Duplicate submission
+
+1. send same `taskId` twice;
+2. verify only one logical task exists.
+
+#### Test E — Stale result
+
+1. cause task reassignment from attempt 1 to attempt 2;
+2. inject delayed result from attempt 1;
+3. verify stale result is ignored.
+
+#### Test F — Node recovery
+
+1. stop follower;
+2. continue committing scheduler events with remaining quorum;
+3. restart follower;
+4. verify follower catches up before becoming schedulable.
+
+### 20.3 Optional advanced test — partition
+
+For a 3-node cluster:
+
+- isolate one node;
+- verify two-node majority continues;
+- verify isolated node cannot commit state;
+- reconnect and verify convergence.
+
+---
+
+## 21. Demo Scenario for Final Presentation
+
+Recommended final demo sequence:
+
+```text
+1. Start 3-node Docker cluster
+2. Show elected leader
+3. Submit 10-20 deterministic tasks
+4. Show tasks distributed to workers
+5. Kill one worker during execution
+6. Show timeout -> requeue -> reassignment -> completion
+7. Kill current leader
+8. Show election term increase and new leader
+9. Show remaining tasks continue
+10. Restart old node
+11. Show it rejoins as follower and catches up
+12. Show final state: all logical tasks completed, no duplicate committed result
+```
+
+This demo is more important than adding cosmetic UI features.
+
+---
+
+## 22. Performance / Evaluation Metrics
+
+The project is primarily about correctness and fault tolerance, but the report should include simple measurements.
+
+Suggested metrics:
+
+- leader election recovery time;
+- worker failure detection time;
+- task recovery/reassignment time;
+- total workload completion time with no failure;
+- total workload completion time with worker failure;
+- total workload completion time with leader failure;
+- number of duplicate/stale results safely rejected;
+- message count for election or replication experiment if convenient.
+
+Results should be reported with the actual machine and Docker configuration used.
+
+---
+
+## 23. Internal Timeline
+
+### Phase 0 — Specification and setup: 01/10-07/10
+
+- freeze core scope;
+- create repository;
+- Maven modules;
+- Protobuf contracts;
+- Docker Compose skeleton;
+- CI/basic test pipeline.
+
+### Phase 1 — Basic scheduler: 08/10-19/10
+
+- client submission;
+- leader accepts task;
+- worker execution;
+- result reporting;
+- basic task state machine.
+
+**Milestone:** tasks complete successfully without failures.
+
+### Phase 2 — Worker failure recovery: 20/10-31/10
+
+- node health tracking;
+- timeout handling;
+- task attempt numbers;
+- requeue and reassignment;
+- stale result suppression.
+
+**Milestone:** killing a worker does not lose the logical task.
+
+### Phase 3 — Leader election: 01/11-10/11
+
+- follower/candidate/leader states;
+- term handling;
+- RequestVote;
+- randomized election timeout;
+- quorum leader election;
+- client leader redirection.
+
+**Milestone:** killing the leader results in automatic re-election.
+
+### Phase 4 — Replicated scheduler state: 11/11-18/11
+
+- AppendEntries;
+- majority commit;
+- task event log;
+- follower catch-up;
+- recovery after leader failure.
+
+**Milestone:** new leader continues from committed scheduler state.
+
+### Phase 5 — Hardening and freeze: 19/11-25/11
+
+- integration/failure tests;
+- repeatable demo script;
+- bug fixing;
+- measurements;
+- documentation;
+- code cleanup;
+- first complete report/slides draft.
+
+**Code freeze target:** **25/11/2026**.
+
+### Buffer: 26/11-12/12
+
+No major new features unless absolutely necessary.
+
+Use buffer for:
+
+- bug fixes;
+- final report;
+- final slides;
+- experiment reruns;
+- presentation rehearsal;
+- repository cleanup.
+
+---
+
+## 24. Definition of Done
+
+The project is considered technically complete when all of the following are true:
+
+- [ ] `docker compose up` starts a working multi-node cluster.
+- [ ] Exactly one leader is elected per term.
+- [ ] Client can submit and query tasks.
+- [ ] Tasks are distributed to worker-capable nodes.
+- [ ] Worker crash is detected automatically.
+- [ ] Unfinished task is reassigned automatically.
+- [ ] Leader crash triggers automatic election.
+- [ ] New leader continues scheduling without manual state reconstruction.
+- [ ] Scheduler metadata is replicated and committed by quorum.
+- [ ] Duplicate submissions are deduplicated.
+- [ ] Stale task results are ignored safely.
+- [ ] Restarted follower catches up before taking new work.
+- [ ] Core unit tests pass.
+- [ ] Core integration failure scenarios pass repeatedly.
+- [ ] Demo script is reproducible.
+- [ ] README explains how to build, run, test, and demo the project.
+- [ ] Final report contains architecture, protocol design, failure model, experiments, limitations, and results.
+
+---
+
+## 25. Technical Risks and Mitigation
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Scope grows into full Raft implementation | High | Implement only election + task-state log subset needed by project |
+| Leader election works but state recovery is weak | High | Treat majority-committed replicated task metadata as core, not stretch |
+| Duplicate task execution after timeout | Medium | Use task IDs + attempt numbers + stale-result rejection |
+| Integration becomes difficult | High | Freeze Protobuf contracts early and use Docker Compose from Phase 1 |
+| Too much time spent on UI | Medium | CLI/log-based demo only until core is complete |
+| Timeout tuning causes flaky tests | Medium | Make all timing configurable and use generous test timeouts |
+| Network partitions produce ambiguous behavior | Medium | Quorum-based election/commit; partition injection remains optional |
+
+---
+
+## 26. Decisions Frozen by This Specification
+
+Unless the team explicitly revises this document, the following are considered agreed decisions:
+
+- **Language:** Java 21
+- **Communication:** gRPC + Protobuf
+- **Deployment:** Docker Compose
+- **Cluster membership:** static, minimum 3 nodes
+- **Failure model:** crash-stop / crash-recovery
+- **Leader election:** Raft-inspired, term + one vote per term + majority quorum
+- **State recovery:** replicated scheduler event log with majority commit
+- **Task semantics:** at-least-once execution with deduplication/stale-attempt rejection
+- **Core persistence:** in-memory replicated state; durable disk persistence optional
+- **Primary priority:** fault-tolerance correctness and reproducible failure demo
+- **Internal code freeze:** 25/11/2026
+
+---
+
+## 27. Next Step After This Document
+
+Before feature implementation begins:
+
+1. create GitHub repository;
+2. commit this file as `docs/TECHNICAL_SPEC.md`;
+3. create Maven multi-module skeleton;
+4. define `scheduler.proto` from Sections 13-14;
+5. create Docker Compose with three placeholder nodes;
+6. create GitHub Issues/Milestones from Section 23;
+7. only then divide implementation ownership among the three members.
+
+The task split should follow module boundaries while keeping integration responsibility shared across the team.

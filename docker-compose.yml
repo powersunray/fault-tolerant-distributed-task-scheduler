@@ -1,0 +1,36 @@
+services:
+
+  scheduler-1:
+    build:
+      context: .
+      dockerfile: scheduler-node/Dockerfile
+    container_name: scheduler-1
+    ports:
+      - "50051:50051"
+
+  worker-1:
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+    container_name: worker-1
+    command: ["50061", "worker-1"]
+    ports:
+      - "50061:50061"
+
+  worker-2:
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+    container_name: worker-2
+    command: ["50062", "worker-2"]
+    ports:
+      - "50062:50062"
+
+  worker-3:
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+    container_name: worker-3
+    command: ["50063", "worker-3"]
+    ports:
+      - "50063:50063"

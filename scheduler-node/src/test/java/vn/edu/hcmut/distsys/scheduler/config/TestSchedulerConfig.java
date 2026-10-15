@@ -3,20 +3,21 @@ package vn.edu.hcmut.distsys.scheduler.config;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
-public class TestSchedulerConfig {
+class TestSchedulerConfig {
     @Test
-    void testSchedulerConfigParsing() {
+    void parsesAllFieldsFromValidEnv() {
         Map<String, String> env = Map.of(
-            "NODE_ID", "node-1",
-            "PORT", "8080",
-            "PEER_LIST", "node-2@scheduler-2:8081,node-3@scheduler-3:8082",
-            "HEARTBEAT_INTERVAL_MS", "1000",
-            "ELECTION_TIMEOUT_MIN_MS", "1500",
-            "ELECTION_TIMEOUT_MAX_MS", "3000"
-        );
-        
+                "NODE_ID", "node-1",
+                "PORT", "8080",
+                "PEER_LIST", "node-2@scheduler-2:8081,node-3@scheduler-3:8082",
+                "HEARTBEAT_INTERVAL_MS", "1000",
+                "ELECTION_TIMEOUT_MIN_MS", "2000",
+                "ELECTION_TIMEOUT_MAX_MS", "4000");
+
         SchedulerConfig config = SchedulerConfig.parse(env);
 
         assertEquals("node-1", config.nodeId());
@@ -29,7 +30,51 @@ public class TestSchedulerConfig {
         assertEquals("scheduler-3", config.peerList().get(1).host());
         assertEquals(8082, config.peerList().get(1).port());
         assertEquals(1000, config.heartbeatIntervalMs());
+        assertEquals(2000, config.electionTimeoutMinMs());
+        assertEquals(4000, config.electionTimeoutMaxMs());
+    }
+    
+    @Test
+    void appliesDefaultsWhenOptionalVarsMissing() {
+        Map<String, String> env = Map.of(
+                "NODE_ID", "node-1",
+                "PEER_LIST", "node-2@scheduler-2:8081,node-3@scheduler-3:8082");
+
+        SchedulerConfig config = SchedulerConfig.parse(env);
+
+        assertEquals(50051, config.port());
+        assertEquals(500, config.heartbeatIntervalMs());
         assertEquals(1500, config.electionTimeoutMinMs());
         assertEquals(3000, config.electionTimeoutMaxMs());
+    }
+
+    @Test
+    void parsesMissingNodeId() {
+        Map<String, String> env = Map.of(
+                "PORT", "8080",
+                "PEER_LIST", "node-2@scheduler-2:8081,node-3@scheduler-3:8082");
+
+        ConfigException e = assertThrows(ConfigException.class, () -> SchedulerConfig.parse(env));
+        assertTrue(e.getMessage().contains("NODE_ID"));
+    }
+
+    @Test 
+    void parsesMissingPeerList() {
+        Map<String, String> env = Map.of(
+                "NODE_ID", "node-1",
+                "PORT", "8080");
+
+        ConfigException e = assertThrows(ConfigException.class, () -> SchedulerConfig.parse(env));
+        assertTrue(e.getMessage().contains("PEER_LIST"));
+    }
+
+    @Test
+    void parsesBlankNodeId() {
+        Map<String, String> env = Map.of(
+                "NODE_ID", "       \r\n\t",
+                "PORT", "8080",
+                "PEER_LIST", "node-2@scheduler-2:8081,node-3@scheduler-3:8082");
+        ConfigException e = assertThrows(ConfigException.class, () -> SchedulerConfig.parse(env));
+        assertTrue(e.getMessage().contains("NODE_ID"));
     }
 }

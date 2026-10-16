@@ -3,9 +3,12 @@ package vn.edu.hcmut.distsys.scheduler.config;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class TestSchedulerConfig {
     @Test
@@ -76,5 +79,82 @@ class TestSchedulerConfig {
                 "PEER_LIST", "node-2@scheduler-2:8081,node-3@scheduler-3:8082");
         ConfigException e = assertThrows(ConfigException.class, () -> SchedulerConfig.parse(env));
         assertTrue(e.getMessage().contains("NODE_ID"));
+    }
+
+    @Test
+    void numberFormatExceptions() {
+        Map<String, String> env = Map.of(
+                "NODE_ID", "node-1",
+                "PORT", "not-a-number",
+                "PEER_LIST", "node-2@scheduler-2:8081,node-3@scheduler-3:8082");
+
+        ConfigException e = assertThrows(ConfigException.class, () -> SchedulerConfig.parse(env));
+        assertTrue(e.getMessage().contains("PORT"));
+        assertInstanceOf(NumberFormatException.class, e.getCause());
+    }
+
+    @Test 
+    void invalidHeartbeatInterval() {
+        Map<String, String> env = Map.of(
+                "NODE_ID", "node-1",
+                "PORT", "8080",
+                "PEER_LIST", "node-2@scheduler-2:8081,node-3@scheduler-3:8082",
+                "HEARTBEAT_INTERVAL_MS", "-5");
+
+        ConfigException e = assertThrows(ConfigException.class, () -> SchedulerConfig.parse(env));
+        assertTrue(e.getMessage().contains("HEARTBEAT_INTERVAL_MS"));
+    }
+    
+    @Test
+    void blankPort() {
+        Map<String, String> env = Map.of(
+                "NODE_ID", "node-1",
+                "PORT", "   \r\n\t",
+                "PEER_LIST", "node-2@scheduler-2:8081,node-3@scheduler-3:8082");
+
+        SchedulerConfig config = SchedulerConfig.parse(env);
+        assertEquals(50051, config.port());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "0",
+        "65536",
+    })
+    void invalidPort(String input) {
+        Map<String, String> env = Map.of(
+                "NODE_ID", "node-1",
+                "PORT", input,
+                "PEER_LIST", "node-2@scheduler-2:8081,node-3@scheduler-3:8082");
+
+        ConfigException e = assertThrows(ConfigException.class, () -> SchedulerConfig.parse(env));
+        assertTrue(e.getMessage().contains("PORT"));
+    }
+    
+    @ParameterizedTest
+    @ValueSource(strings = {"1", "65535"})
+    void validPort(String input) {
+        Map<String, String> env = Map.of(
+                "NODE_ID", "node-1",
+                "PORT", input,
+                "PEER_LIST", "node-2@scheduler-2:8081,node-3@scheduler-3:8082");
+        SchedulerConfig config = SchedulerConfig.parse(env);
+        assertEquals(Integer.parseInt(input), config.port());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "node-2@scheduler-2:8081",
+        "node-2@scheduler-2", // no port
+        "node-2@scheduler-2:abc", // invalid port
+        "node-2@scheduler-2:8081,", // trailing comma
+        "@scheduler-2:8081"
+    })
+    void invalidPeer(String input) {
+        Map<String, String> env = Map.of(
+                "NODE_ID", "node-1",
+                "PORT", "8080",
+                "PEER_LIST", input);
+        assertThrows(ConfigException.class, () -> SchedulerConfig.parse(env));
     }
 }

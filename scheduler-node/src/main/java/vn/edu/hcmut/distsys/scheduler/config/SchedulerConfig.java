@@ -8,14 +8,14 @@ public record SchedulerConfig(
     String nodeId,
     int port,
     List<PeerAddress> peerList,
-    long heartbeatIntervalMs,
-    long electionTimeoutMinMs,
-    long electionTimeoutMaxMs
+    int heartbeatIntervalMs,
+    int electionTimeoutMinMs,
+    int electionTimeoutMaxMs
 ) {
     public static final int DEFAULT_PORT = 50051;
-    public static final long DEFAULT_HEARTBEAT_INTERVAL_MS = 500;
-    public static final long DEFAULT_ELECTION_TIMEOUT_MIN_MS = 1500;
-    public static final long DEFAULT_ELECTION_TIMEOUT_MAX_MS = 3000;
+    public static final int DEFAULT_HEARTBEAT_INTERVAL_MS = 500;
+    public static final int DEFAULT_ELECTION_TIMEOUT_MIN_MS = 1500;
+    public static final int DEFAULT_ELECTION_TIMEOUT_MAX_MS = 3000;
     
     public SchedulerConfig {
         peerList = List.copyOf(peerList);
@@ -24,11 +24,11 @@ public record SchedulerConfig(
     public static SchedulerConfig parse(Map<String, String> configMap) {        
         return new SchedulerConfig(
             required(configMap, "NODE_ID"),
-            Integer.parseInt(configMap.getOrDefault("PORT", DEFAULT_PORT + "")),
+            optionalInt(configMap, "PORT", DEFAULT_PORT, 1, 65535),
             parsePeers(required(configMap, "PEER_LIST")),
-            Long.parseLong(configMap.getOrDefault("HEARTBEAT_INTERVAL_MS", DEFAULT_HEARTBEAT_INTERVAL_MS + "")),
-            Long.parseLong(configMap.getOrDefault("ELECTION_TIMEOUT_MIN_MS", DEFAULT_ELECTION_TIMEOUT_MIN_MS + "")),
-            Long.parseLong(configMap.getOrDefault("ELECTION_TIMEOUT_MAX_MS", DEFAULT_ELECTION_TIMEOUT_MAX_MS + ""))
+            optionalInt(configMap, "HEARTBEAT_INTERVAL_MS", DEFAULT_HEARTBEAT_INTERVAL_MS, 1, Integer.MAX_VALUE),
+            optionalInt(configMap, "ELECTION_TIMEOUT_MIN_MS", DEFAULT_ELECTION_TIMEOUT_MIN_MS, 1, Integer.MAX_VALUE),
+            optionalInt(configMap, "ELECTION_TIMEOUT_MAX_MS", DEFAULT_ELECTION_TIMEOUT_MAX_MS, 1, Integer.MAX_VALUE)
         );
     }
 
@@ -41,8 +41,24 @@ public record SchedulerConfig(
     }
 
     private static String required(Map<String, String> map, String key) {
-        if (!map.containsKey(key) || map.get(key) == null || map.get(key).isBlank()) 
+        if (!map.containsKey(key) || map.get(key) == null || map.get(key).isBlank())
             throw new ConfigException("Missing required config: " + key);
         return map.get(key);
+    }
+    
+    private static int optionalInt(Map<String, String> map, String key, int defaultValue, int min, int max) {
+        if (map.get(key) == null || map.get(key).isBlank()) {
+            return defaultValue;
+        }
+        
+        try {
+            int value = Integer.parseInt((map.get(key)).trim());
+            if (value < min || value > max) {
+                throw new ConfigException(key + " must be between " + min + " and " + max + ", got " + value);
+            }
+            return value;
+        } catch (NumberFormatException e) {
+            throw new ConfigException("Invalid value for " + key + ": " + map.get(key), e);
+        }
     }
 }

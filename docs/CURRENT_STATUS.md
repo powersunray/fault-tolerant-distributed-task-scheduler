@@ -1,9 +1,49 @@
 # Current Implementation Status
 
-**Baseline commit:** `7cb09bd`  
-**Status:** infrastructure and RPC smoke-test baseline complete.
+**Baseline:** repository setup and RPC smoke-test infrastructure complete.
+
+**Status:** infrastructure and RPC smoke-test baseline complete; NAM-01 task domain and in-memory repository implemented.
 
 ## What already works
+
+### NAM-01 task domain and in-memory repository
+
+The `scheduler-node` package `vn.edu.hcmut.distsys.scheduler.task` contains:
+
+- immutable `TaskRecord` snapshots independent of generated Protobuf classes;
+- `TaskState` transition validation;
+- `InMemoryTaskRepository` with task-ID and client-request-ID lookup;
+- JUnit 5 tests for the full transition matrix, metadata invariants, duplicate IDs,
+  terminal states, and concurrent creation/assignment.
+
+Supported transitions are `PENDING -> ASSIGNED/FAILED`,
+`ASSIGNED -> RUNNING/PENDING/FAILED`, and `RUNNING -> COMPLETED/PENDING/FAILED`.
+`COMPLETED` and `FAILED` are terminal; self-transitions are rejected.
+
+Creation requires nonblank task and client request IDs and starts at attempt zero.
+Assignment requires a worker ID and a caller-supplied positive attempt. Requeue
+clears the worker and retains the attempt; retry increments, stale-result checks,
+and retry limits remain NAM-04 work. Completion requires a non-null result (empty
+output is allowed). Failure retains the last worker, if any, for diagnostics.
+Payloads remain opaque strings; no task-type parser or executor is introduced.
+
+All repository operations synchronize on one monitor, including both indexes and
+read/validate/replace updates. Lookups return immutable snapshots. Duplicate task
+or client request IDs throw `IllegalArgumentException` without altering storage;
+unknown-task mutations throw `NoSuchElementException`; invalid lifecycle edges
+throw `IllegalStateException`. There is no unrestricted overwrite/save method.
+Client-level return-existing/idempotency behavior remains NAM-02 work.
+
+An injectable `Clock` supplies descriptive creation/update timestamps. Repository
+operations provide process-local atomicity only, with no leader authorization,
+replication, or majority commit. HUY-04 must apply committed events through the
+state model and extend timestamp/event handling as needed for deterministic replay.
+
+Specification clarification: technical-spec sections 7.1/8.1 describe client-supplied
+task IDs, while the current RPC and protocol note use `client_request_id` with
+scheduler-generated task IDs. NAM-01 preserves both identifiers and leaves RPC
+semantics unchanged. The extra recovery/error edges above follow the NAM-01
+requirements and recovery semantics in technical-spec section 12.
 
 ### Build and code generation
 
@@ -28,7 +68,7 @@ Current behavior:
 3. scheduler returns status `PENDING`;
 4. scheduler returns hard-coded leader ID `scheduler-1`.
 
-There is currently no persistent/in-memory task repository behind this service.
+The NAM-01 in-memory repository is not yet integrated with this service (NAM-02).
 
 ### Scheduler -> Worker smoke test
 
@@ -71,7 +111,7 @@ Read in this order:
 
 ## Not implemented yet
 
-- real task repository / queue;
+- pending-task queue/selection and repository integration with RPC services;
 - `GetTaskStatus` implementation;
 - client request deduplication;
 - worker registration;
@@ -91,8 +131,7 @@ Read in this order:
 - majority commit;
 - follower catch-up;
 - client redirect/hint when contacting a follower;
-- automated unit/integration tests;
-- GitHub Actions CI;
+- integration/failure tests (NAM-01 domain/repository unit tests are implemented);
 - experiment scripts and final demo automation.
 
 ## Known temporary hard-coding

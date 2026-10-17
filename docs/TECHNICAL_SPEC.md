@@ -268,7 +268,7 @@ This separation matches the actual Maven modules `scheduler-node` and `worker` a
 
 A scheduler follower may later become candidate and then leader. Workers remain execution processes and never become scheduler leaders.
 
-The current Docker baseline starts one scheduler and three workers only; it is intentionally an infrastructure baseline. It will be expanded to three scheduler containers during the leader-election phase.
+The Docker Compose setup starts three scheduler containers and three workers. Each scheduler receives its node ID, port, and peer list through environment variables (section 9.6); election and replication between them are implemented in later tasks.
 
 ---
 
@@ -451,6 +451,45 @@ workerFailureTimeout  = 3000 ms
 All values must be configurable through environment variables or application configuration.
 
 These are engineering defaults, not theoretical guarantees.
+
+### 9.6 Scheduler node configuration
+
+Each scheduler node reads its configuration from environment variables at startup (`SchedulerConfig.parse` in `scheduler-node`). Invalid configuration stops the process before it serves any RPC (fail fast) with a `ConfigException` naming the offending variable.
+
+| Variable | Required | Default | Format / allowed values |
+|---|---|---|---|
+| `NODE_ID` | yes | — | non-blank string, unique in the cluster |
+| `PORT` | no | `50051` | integer 1–65535 |
+| `PEER_LIST` | yes | — | comma-separated `id@host:port` entries for every *other* scheduler node |
+| `HEARTBEAT_INTERVAL_MS` | no | `500` | positive integer |
+| `ELECTION_TIMEOUT_MIN_MS` | no | `1500` | positive integer |
+| `ELECTION_TIMEOUT_MAX_MS` | no | `3000` | positive integer |
+
+Example for `node-1` in a 3-node cluster:
+
+```text
+NODE_ID=node-1
+PORT=50051
+PEER_LIST=node-2@scheduler-2:50051,node-3@scheduler-3:50051
+```
+
+Validation rules:
+
+- a blank value (empty or whitespace only) is treated as missing: required variables fail, optional variables fall back to their default;
+- numeric values are trimmed and must parse as integers within the allowed range;
+- `PEER_LIST` entries are trimmed; an empty entry (for example a trailing comma), a missing `@` or `:`, a blank id/host/port, or an extra separator is rejected;
+- a peer port follows the same 1–65535 rule as `PORT`;
+- `PEER_LIST` must not contain this node's own `NODE_ID`, and peer IDs must be unique;
+- `ELECTION_TIMEOUT_MIN_MS < ELECTION_TIMEOUT_MAX_MS`;
+- `HEARTBEAT_INTERVAL_MS < ELECTION_TIMEOUT_MIN_MS`.
+
+The last four rules are enforced in the `SchedulerConfig` record constructor, so they hold for every instance, not only for configurations parsed from the environment.
+
+> **TODO (Huy):** add the design reasoning for these rules, in your own words:
+> - why a node listed in its own `PEER_LIST`, or a duplicate peer ID, breaks quorum and vote counting;
+> - why the election timeout window must have `MIN < MAX` (randomization) and why the heartbeat must be shorter than `MIN`;
+> - why single timing values are only required to be positive, while 1500–3000 ms is a default and not a limit;
+> - the decision to enforce only strict `<` without a safety margin between heartbeat and timeout, and its consequence.
 
 ---
 

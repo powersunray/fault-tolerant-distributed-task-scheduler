@@ -46,16 +46,24 @@ Current behavior:
 
 The worker does not yet perform the computation or report a result.
 
+### Scheduler configuration (HUY-01, in progress)
+
+`scheduler-node` has a `config` package that parses and validates node configuration from environment variables (`NODE_ID`, `PORT`, `PEER_LIST`, heartbeat and election timeouts). See `docs/TECHNICAL_SPEC.md` section 9.6 for variables, defaults, and validation rules. Unit tests cover parsing, defaults, and every validation rule (`mvn -pl scheduler-node test`).
+
+Not yet wired: `SchedulerServer` does not read this configuration yet, so the port is still hard-coded (see below).
+
 ### Docker baseline
 
 `docker-compose.yml` currently starts:
 
-- `scheduler-1:50051`
+- `scheduler-1` (`NODE_ID=node-1`), host port `50051`
+- `scheduler-2` (`NODE_ID=node-2`), host port `50052`
+- `scheduler-3` (`NODE_ID=node-3`), host port `50053`
 - `worker-1:50061`
 - `worker-2:50062`
 - `worker-3:50063`
 
-All four containers start and shut down cleanly.
+Each scheduler container listens on `50051` internally and receives its `NODE_ID`, `PORT`, and `PEER_LIST` through `environment:`. Until `SchedulerServer` reads the configuration, the three schedulers run as independent smoke-test servers and ignore these variables.
 
 ## Important files to read before coding
 
@@ -82,7 +90,7 @@ Read in this order:
 - task requeue/reassignment;
 - retry limit;
 - stale result rejection;
-- multiple scheduler processes;
+- scheduler nodes using their configuration (the three processes start, but do not yet read their environment);
 - scheduler role/term state;
 - leader heartbeat;
 - RequestVote election;
@@ -91,7 +99,8 @@ Read in this order:
 - majority commit;
 - follower catch-up;
 - client redirect/hint when contacting a follower;
-- automated unit/integration tests;
+- automated tests beyond scheduler configuration (JUnit is set up in `scheduler-node` only);
+- integration tests;
 - GitHub Actions CI;
 - experiment scripts and final demo automation.
 

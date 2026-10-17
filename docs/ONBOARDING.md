@@ -119,6 +119,8 @@ Current expected services:
 
 ```text
 scheduler-1 -> localhost:50051
+scheduler-2 -> localhost:50052
+scheduler-3 -> localhost:50053
 worker-1    -> localhost:50061
 worker-2    -> localhost:50062
 worker-3    -> localhost:50063

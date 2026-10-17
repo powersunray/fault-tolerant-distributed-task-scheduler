@@ -35,9 +35,9 @@ Workers do not participate in leader election. They register with the current le
 
 ## Current Docker baseline
 
-As of the setup baseline, `docker-compose.yml` starts:
+`docker-compose.yml` starts:
 
-- one scheduler container on port 50051;
+- three scheduler containers (`scheduler-1`..`scheduler-3`, node IDs `node-1`..`node-3`) on host ports 50051-50053, each configured through `NODE_ID`, `PORT`, and `PEER_LIST` (see `docs/TECHNICAL_SPEC.md` section 9.6);
 - worker-1 on port 50061;
 - worker-2 on port 50062;
 - worker-3 on port 50063.

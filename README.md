@@ -53,7 +53,7 @@ The repository currently provides:
 - Client -> Scheduler `SubmitTask` smoke test;
 - Scheduler -> Worker `AssignTask` smoke test;
 - executable shaded JARs;
-- Docker Compose baseline with one scheduler and three workers;
+- Docker Compose with three scheduler nodes and three workers;
 - GitHub Actions CI for Java 21 Maven verification;
 - PR template and contribution workflow.
 

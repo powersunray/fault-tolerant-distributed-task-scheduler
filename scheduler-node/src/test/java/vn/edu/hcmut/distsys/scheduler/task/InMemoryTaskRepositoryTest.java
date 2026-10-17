@@ -193,6 +193,52 @@ class InMemoryTaskRepositoryTest {
         }
     }
 
+    @Test
+    void idempotentCreationReturnsCurrentSnapshotWithoutMutatingIt() {
+        TaskRecord created = repository.createOrGetExisting("request", "payload");
+        assertEquals(created, repository.findByTaskId(created.taskId()).orElseThrow());
+        assertSame(created, repository.createOrGetExisting("request", "payload"));
+        TaskRecord failed = repository.transition(created.taskId(), FAILED);
+        assertSame(failed, repository.createOrGetExisting("request", "payload"));
+        assertEquals(created.createdAt(), failed.createdAt());
+    }
+
+    @Test
+    void idempotentCreationRecognizesTasksFromStrictCreate() {
+        TaskRecord existing = repository.create("task", "request", "payload");
+        assertSame(existing, repository.createOrGetExisting("request", "payload"));
+        assertThrows(IllegalArgumentException.class, () -> repository.create("other", "request", "payload"));
+    }
+
+    @Test
+    void idempotentCreationRejectsConflictingPayloadWithoutChanges() {
+        TaskRecord original = repository.createOrGetExisting("request", "payload");
+        assertThrows(IllegalArgumentException.class, () -> repository.createOrGetExisting("request", "payload "));
+        assertSame(original, repository.findByClientRequestId("request").orElseThrow());
+        assertSame(original, repository.findByTaskId(original.taskId()).orElseThrow());
+    }
+
+    @Test
+    void idempotentCreationValidatesInputsAndPreservesOpaquePayload() {
+        assertThrows(IllegalArgumentException.class, () -> repository.createOrGetExisting(null, "payload"));
+        assertThrows(IllegalArgumentException.class, () -> repository.createOrGetExisting(" \t", "payload"));
+        assertThrows(IllegalArgumentException.class, () -> repository.createOrGetExisting("request", null));
+        assertTrue(repository.findByClientRequestId("request").isEmpty());
+        assertEquals("", repository.createOrGetExisting("request", "").payload());
+        assertNotEquals(repository.createOrGetExisting("request", "").taskId(),
+                repository.createOrGetExisting(" request ", "").taskId());
+    }
+
+    @Test
+    void concurrentIdempotentCreationReturnsOneStoredSnapshot() throws Exception {
+        concurrently(index -> {
+            TaskRecord task = repository.createOrGetExisting("request", "payload");
+            assertSame(task, repository.findByClientRequestId("request").orElseThrow());
+            assertSame(task, repository.findByTaskId(task.taskId()).orElseThrow());
+            return true;
+        });
+    }
+
     @FunctionalInterface
     private interface ConcurrentOperation {
         boolean run(int index) throws Exception;

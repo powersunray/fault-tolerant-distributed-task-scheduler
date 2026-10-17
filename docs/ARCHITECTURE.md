@@ -50,12 +50,17 @@ This is intentionally only a communication/deployment baseline. It will later be
 
 Defined by `ClientSchedulerService`.
 
-Current smoke test:
-- client calls `SubmitTask`;
-- scheduler generates a UUID;
-- scheduler returns `PENDING` and the static leader ID `scheduler-1`.
+Current NAM-02 behavior:
+- `SubmitTask` atomically creates/retrieves a task by `client_request_id`;
+- a new request receives a scheduler-generated UUID and starts in `PENDING`;
+- a matching duplicate returns the existing task's current ID/state;
+- conflicting payloads under the same key return `INVALID_ARGUMENT`;
+- `GetTaskStatus` queries the current repository state and returns `NOT_FOUND` for unknown IDs;
+- `leader_id` stays unset until leader-aware behavior is implemented in NAM-05.
 
-This is not yet a real task queue.
+The server injects one shared in-memory repository into the service. These are
+process-local operations; dispatch, replication, majority commit, and leader
+authorization are not yet implemented.
 
 ### Scheduler -> Worker
 

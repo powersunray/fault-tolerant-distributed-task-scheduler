@@ -71,7 +71,8 @@ Current smoke test:
 - worker logs the task;
 - worker returns `accepted=true`.
 
-The worker does not yet execute real task logic.
+Workers now execute `SLEEP`, `FIBONACCI`, and `PRIME_COUNT` through a bounded pool.
+The dispatcher must record `ASSIGNED` before sending the assignment. See [BIEU-02](BIEU-02.md).
 
 ### Worker -> Scheduler
 
@@ -81,13 +82,14 @@ Implemented BIEU-01 behavior:
 - worker registration with configured advertised addresses;
 - a shared in-memory registry with atomic duplicate-ID replacement;
 - immutable worker listings for the NAM-03 dispatcher.
+- `ReportTaskStarted` and `ReportTaskResult` with atomic task ownership/attempt validation;
+- terminal success/failure output available through client task-status queries.
 
 Registration marks workers healthy initially; ongoing liveness, leader authorization,
 and replication are not implemented. See [BIEU-01](BIEU-01.md).
 
 Planned responsibilities:
 - worker heartbeat;
-- task result reporting.
 
 ### Scheduler <-> Scheduler
 

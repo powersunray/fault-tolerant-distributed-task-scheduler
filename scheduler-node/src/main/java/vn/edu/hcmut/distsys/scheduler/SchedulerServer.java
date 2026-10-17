@@ -15,7 +15,7 @@ public class SchedulerServer {
         Server server =
                 ServerBuilder.forPort(PORT)
                         .addService(new ClientSchedulerServiceImpl(repository))
-                        .addService(new WorkerSchedulerServiceImpl(workerRegistry))
+                        .addService(new WorkerSchedulerServiceImpl(workerRegistry, repository))
                         .build()
                         .start();
 

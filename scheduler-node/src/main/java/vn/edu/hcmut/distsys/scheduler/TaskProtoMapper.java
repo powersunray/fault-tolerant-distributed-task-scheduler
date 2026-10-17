@@ -29,6 +29,9 @@ final class TaskProtoMapper {
         if (task.assignedWorkerId() != null) {
             builder.setAssignedWorkerId(task.assignedWorkerId());
         }
+        if (task.result() != null) {
+            builder.setResult(task.result());
+        }
         return builder.build();
     }
 }

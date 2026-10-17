@@ -2,9 +2,21 @@
 
 **Baseline:** repository setup and RPC smoke-test infrastructure complete.
 
-**Status:** infrastructure baseline, NAM-01 task domain/repository, NAM-02 repository-backed client RPCs, and BIEU-01 worker registration/registry implemented.
+**Status:** infrastructure baseline, NAM-01/02, BIEU-01 registration, and BIEU-02 execution/result reporting implemented.
 
 ## What already works
+
+### BIEU-02 execution and result reporting
+
+Workers execute bounded `SLEEP`, `FIBONACCI`, and `PRIME_COUNT` payloads asynchronously.
+The new `ReportTaskStarted` RPC changes an owned current attempt to `RUNNING` before
+execution; `ReportTaskResult` atomically commits a process-local terminal result.
+Unknown/stale/duplicate results are rejected. Both successful output and failure
+diagnostics are stored and exposed in `Task.result` (new field 6).
+
+See [BIEU-02](BIEU-02.md) for payload syntax, queue limits, RPC retry behavior, shared
+protocol compatibility, and the NAM-03 integration contract. No automatic dispatch
+or recovery is included. Packaged-worker integration tests run during Maven verify.
 
 ### BIEU-01 worker registration and registry
 
@@ -41,6 +53,7 @@ Assignment requires a worker ID and a caller-supplied positive attempt. Requeue
 clears the worker and retains the attempt; retry increments, stale-result checks,
 and retry limits remain NAM-04 work. Completion requires a non-null result (empty
 output is allowed). Failure retains the last worker, if any, for diagnostics.
+BIEU-02 additionally stores worker failure text in terminal `FAILED` snapshots.
 Payloads remain opaque strings; no task-type parser or executor is introduced.
 
 All repository operations synchronize on one monitor, including both indexes and
@@ -93,8 +106,8 @@ are accepted as opaque data. Protobuf string fields cannot carry null values.
 return `NOT_FOUND` and blank IDs return `INVALID_ARGUMENT`. Unexpected internal
 failures return `INTERNAL` without exposing implementation details. `TaskProtoMapper`
 maps every domain state and the fields supported by the existing proto `Task`.
-Results, timestamps, and client request IDs have no fields in that message and are
-not exposed; the shared protocol is unchanged.
+Since BIEU-02, terminal output/failure text is exposed through additive `Task.result`
+field 6. Timestamps and client request IDs remain internal.
 
 `leader_id` is left unset (the proto3 empty string default); no elected leader is
 claimed. Leader authorization, hints, and client retry/redirection remain deferred
@@ -102,7 +115,7 @@ to HUY-03/NAM-05. Idempotency is process-local and lasts only for the lifetime o
 the in-memory repository; replication, persistence, and majority commit are absent.
 
 The client CLI still submits a fixed request ID/payload to a fixed localhost address.
-The scheduler does not dispatch or execute submitted tasks yet. NAM-02 tests cover
+The scheduler does not dispatch submitted tasks automatically yet. NAM-02 tests cover
 atomic repository creation, mapping, and real loopback gRPC submission/query/error
 behavior, including concurrent duplicate submissions.
 
@@ -120,7 +133,9 @@ Current behavior:
 2. worker logs task ID, payload, and attempt;
 3. worker returns `accepted=true`.
 
-The worker does not yet perform the computation or report a result.
+The worker now executes valid scheduler-owned assignments and reports results.
+The old fixed-ID smoke client does not create a scheduler repository assignment;
+use the BIEU-02 integration test for the complete execution path.
 
 ### Docker baseline
 
@@ -148,13 +163,11 @@ Read in this order:
 ## Not implemented yet
 
 - pending-task queue/selection and dispatch;
-- worker execution engine;
-- worker result reporting;
 - worker heartbeat;
 - worker failure detection;
 - task requeue/reassignment;
 - retry limit;
-- stale result rejection;
+- full retry/attempt policy and recovery integration (basic result guards are implemented);
 - multiple scheduler processes;
 - scheduler role/term state;
 - leader heartbeat;

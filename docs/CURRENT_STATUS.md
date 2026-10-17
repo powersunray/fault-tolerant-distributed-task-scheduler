@@ -26,7 +26,7 @@ Current behavior:
 1. client submits a fixed demo payload;
 2. scheduler generates a UUID task ID;
 3. scheduler returns status `PENDING`;
-4. scheduler returns hard-coded leader ID `scheduler-1`.
+4. scheduler returns its own `NODE_ID` as the leader ID (placeholder until leader election exists).
 
 There is currently no persistent/in-memory task repository behind this service.
 
@@ -50,7 +50,7 @@ The worker does not yet perform the computation or report a result.
 
 `scheduler-node` has a `config` package that parses and validates node configuration from environment variables (`NODE_ID`, `PORT`, `PEER_LIST`, heartbeat and election timeouts). See `docs/TECHNICAL_SPEC.md` section 9.6 for variables, defaults, and validation rules. Unit tests cover parsing, defaults, and every validation rule (`mvn -pl scheduler-node test`).
 
-Not yet wired: `SchedulerServer` does not read this configuration yet, so the port is still hard-coded (see below).
+`SchedulerServer` reads this configuration at startup, listens on the configured `PORT`, and logs the resolved configuration. Invalid configuration prints one `[Scheduler] Invalid configuration: ...` line to stderr and exits with code 1.
 
 ### Docker baseline
 
@@ -63,7 +63,7 @@ Not yet wired: `SchedulerServer` does not read this configuration yet, so the po
 - `worker-2:50062`
 - `worker-3:50063`
 
-Each scheduler container listens on `50051` internally and receives its `NODE_ID`, `PORT`, and `PEER_LIST` through `environment:`. Until `SchedulerServer` reads the configuration, the three schedulers run as independent smoke-test servers and ignore these variables.
+Each scheduler container listens on `50051` internally and receives its `NODE_ID`, `PORT`, and `PEER_LIST` through `environment:`. The three schedulers start with their own configuration but do not yet communicate with each other.
 
 ## Important files to read before coding
 
@@ -90,7 +90,6 @@ Read in this order:
 - task requeue/reassignment;
 - retry limit;
 - stale result rejection;
-- scheduler nodes using their configuration (the three processes start, but do not yet read their environment);
 - scheduler role/term state;
 - leader heartbeat;
 - RequestVote election;
@@ -110,10 +109,9 @@ These are intentional smoke-test shortcuts and should disappear during implement
 
 - client connects to `localhost:50051`;
 - worker smoke client connects to `localhost:50061`;
-- scheduler server uses port `50051`;
 - client request payload is fixed;
 - worker smoke task is fixed;
-- leader ID is hard-coded as `scheduler-1`.
+- each scheduler reports its own `NODE_ID` as leader ID until election is implemented.
 
 Do not build new logic that depends on these hard-coded values. Move addresses, node IDs, and timing values to configuration/environment variables as features are implemented.
 

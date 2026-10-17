@@ -11,6 +11,12 @@ import java.util.UUID;
 public class ClientSchedulerServiceImpl
         extends ClientSchedulerServiceGrpc.ClientSchedulerServiceImplBase {
 
+    private final String nodeId;
+
+    public ClientSchedulerServiceImpl(String nodeId) {
+        this.nodeId = nodeId;
+    }
+
     @Override
     public void submitTask(
             SubmitTaskRequest request,
@@ -29,7 +35,9 @@ public class ClientSchedulerServiceImpl
                 SubmitTaskResponse.newBuilder()
                         .setTaskId(taskId)
                         .setStatus(TaskStatus.PENDING)
-                        .setLeaderId("scheduler-1")
+                        // Placeholder until election (HUY-02): every node reports itself.
+                        // The real value must come from the coordination state's leaderId.
+                        .setLeaderId(nodeId)
                         .build();
 
         responseObserver.onNext(response);

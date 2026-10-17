@@ -53,7 +53,7 @@ Defined by `ClientSchedulerService`.
 Current smoke test:
 - client calls `SubmitTask`;
 - scheduler generates a UUID;
-- scheduler returns `PENDING` and the static leader ID `scheduler-1`.
+- scheduler returns `PENDING` and its own `NODE_ID` as a placeholder leader ID (no election yet).
 
 This is not yet a real task queue.
 

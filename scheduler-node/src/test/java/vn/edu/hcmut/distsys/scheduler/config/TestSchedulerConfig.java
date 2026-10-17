@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class TestSchedulerConfig {
@@ -200,6 +201,31 @@ class TestSchedulerConfig {
     @Test 
     void duplicateNodeIdInDirectConstruction() {
         assertThrows(ConfigException.class, () -> new SchedulerConfig(
-            "node-1", 50051, List.of(new PeerAddress("node-2","a",1), new PeerAddress("node-2","b",2)), 500, 1500, 3000));
+                "node-1", 50051, List.of(new PeerAddress("node-2", "a", 1), new PeerAddress("node-2", "b", 2)), 500,
+                1500, 3000));
     }
+    
+    @ParameterizedTest(name = "heartbeat={0}, min={1}, max={2} -> rejected by {3}")
+      @CsvSource({
+          // heartbeat, min,  max,  rule that must fire
+          "500,         2000, 2000, ELECTION_TIMEOUT_MIN_MS",   // min equals max
+          "500,         3000, 1500, ELECTION_TIMEOUT_MIN_MS",   // min above max
+          "1500,        1500, 3000, HEARTBEAT_INTERVAL_MS",     // heartbeat equals min
+          "2000,        1500, 3000, HEARTBEAT_INTERVAL_MS"      // heartbeat above min
+      })
+      void rejectsInvalidTimeoutRelations(int heartbeat, int min, int max, String expectedVar) {
+          ConfigException e = assertThrows(ConfigException.class, () -> new SchedulerConfig(
+                  "node-1", 50051, List.of(new PeerAddress("node-2", "a", 1)), heartbeat, min, max));
+          assertTrue(e.getMessage().startsWith(expectedVar));
+      }
+
+      @Test
+      void acceptsTimeoutsJustInsideBoundaries() {
+          SchedulerConfig config = new SchedulerConfig(
+                  "node-1", 50051, List.of(new PeerAddress("node-2", "a", 1)), 1499, 1500, 1501);
+
+          assertEquals(1499, config.heartbeatIntervalMs());
+          assertEquals(1500, config.electionTimeoutMinMs());
+          assertEquals(1501, config.electionTimeoutMaxMs());
+      }
 }

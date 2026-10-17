@@ -28,6 +28,12 @@ public record SchedulerConfig(
                 throw new ConfigException("Duplicate node ID in PEER_LIST: " + peer.id());
             }
         }
+        if (electionTimeoutMinMs >= electionTimeoutMaxMs) {
+            throw new ConfigException("ELECTION_TIMEOUT_MIN_MS " + electionTimeoutMinMs + " must be less than ELECTION_TIMEOUT_MAX_MS " + electionTimeoutMaxMs);
+        }
+        if (heartbeatIntervalMs >= electionTimeoutMinMs) {
+            throw new ConfigException("HEARTBEAT_INTERVAL_MS " + heartbeatIntervalMs + " must be less than ELECTION_TIMEOUT_MIN_MS " + electionTimeoutMinMs);
+        }
     }
 
     public static SchedulerConfig parse(Map<String, String> configMap) {        

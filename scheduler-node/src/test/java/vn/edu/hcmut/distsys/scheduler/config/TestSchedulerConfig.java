@@ -1,5 +1,6 @@
 package vn.edu.hcmut.distsys.scheduler.config;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -168,11 +169,37 @@ class TestSchedulerConfig {
         Map<String, String> env = Map.of(
                 "NODE_ID", "node-1",
                 "PORT", "8080",
-                "PEER_LIST"," node-2@scheduler-2:8081 , node-3@scheduler-3:8082 ");
+                "PEER_LIST", " node-2@scheduler-2:8081 , node-3@scheduler-3:8082 ");
         SchedulerConfig config = SchedulerConfig.parse(env);
         assertEquals(2, config.peerList().size());
         assertEquals("node-2", config.peerList().get(0).id());
         assertEquals("node-3", config.peerList().get(1).id());
         assertEquals(8081, config.peerList().get(0).port());
+    }
+    
+    @Test
+    void duplicateNodeIdInPeerList() {
+        Map<String, String> env = Map.of(
+                "NODE_ID", "node-1",
+                "PORT", "8080",
+                "PEER_LIST", "node-2@scheduler-2:8081,node-2@scheduler-3:8082");
+        ConfigException e = assertThrows(ConfigException.class, () -> SchedulerConfig.parse(env));
+        assertTrue(e.getMessage().contains("node-2"));
+    }
+
+    @Test
+    void selfNodeIdInPeerList() {
+        Map<String, String> env = Map.of(
+                "NODE_ID", "node-1",
+                "PORT", "8080",
+                "PEER_LIST", "node-1@scheduler-1:8081,node-2@scheduler-2:8082");
+        ConfigException e = assertThrows(ConfigException.class, () -> SchedulerConfig.parse(env));
+        assertTrue(e.getMessage().contains("node-1"));
+    }
+
+    @Test 
+    void duplicateNodeIdInDirectConstruction() {
+        assertThrows(ConfigException.class, () -> new SchedulerConfig(
+            "node-1", 50051, List.of(new PeerAddress("node-2","a",1), new PeerAddress("node-2","b",2)), 500, 1500, 3000));
     }
 }

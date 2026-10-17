@@ -3,7 +3,7 @@ package vn.edu.hcmut.distsys.scheduler.config;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
-
+import java.util.Set;
 public record SchedulerConfig(
     String nodeId,
     int port,
@@ -19,6 +19,15 @@ public record SchedulerConfig(
     
     public SchedulerConfig {
         peerList = List.copyOf(peerList);
+        Set<String> seenIds = new java.util.HashSet<>();
+        for (PeerAddress peer : peerList) {
+            if (peer.id().equals(nodeId)) {
+                throw new ConfigException("PEER_LIST contains self node ID: " + nodeId);
+            }
+            if (!seenIds.add(peer.id())) {
+                throw new ConfigException("Duplicate node ID in PEER_LIST: " + peer.id());
+            }
+        }
     }
 
     public static SchedulerConfig parse(Map<String, String> configMap) {        

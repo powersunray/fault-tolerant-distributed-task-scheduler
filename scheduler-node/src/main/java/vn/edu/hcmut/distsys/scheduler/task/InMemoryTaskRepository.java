@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.function.UnaryOperator;
 
 /**
@@ -33,7 +34,7 @@ public final class InMemoryTaskRepository {
 
     /**
      * Creates a PENDING task; duplicate task or client request IDs are rejected
-     * without modifying either index. RPC-level return-existing behavior is NAM-02.
+     * without modifying either index. Use createOrGetExisting for idempotent submission.
      *
      * @throws IllegalArgumentException if an identifier is already present or invalid
      */
@@ -48,6 +49,36 @@ public final class InMemoryTaskRepository {
         tasks.put(taskId, task);
         taskIdsByClientRequestId.put(clientRequestId, taskId);
         return task;
+    }
+
+    /**
+     * Atomically resolves an idempotency key or creates a task with a scheduler-generated
+     * UUID. The monitor covers lookup, payload comparison, UUID generation, and both
+     * index writes. Matching duplicates return the current snapshot without changing
+     * timestamps or state. Keys and payloads are compared exactly, without normalization.
+     *
+     * @throws IllegalArgumentException for a blank key, null payload, or conflicting payload
+     */
+    public synchronized TaskRecord createOrGetExisting(String clientRequestId, String payload) {
+        if (clientRequestId == null || clientRequestId.isBlank()) {
+            throw new IllegalArgumentException("client_request_id must not be blank");
+        }
+        if (payload == null) {
+            throw new IllegalArgumentException("payload must not be null");
+        }
+        String existingId = taskIdsByClientRequestId.get(clientRequestId);
+        if (existingId != null) {
+            TaskRecord existing = tasks.get(existingId);
+            if (!existing.payload().equals(payload)) {
+                throw new IllegalArgumentException("client_request_id already exists with a different payload");
+            }
+            return existing;
+        }
+        String taskId;
+        do {
+            taskId = UUID.randomUUID().toString();
+        } while (tasks.containsKey(taskId));
+        return create(taskId, clientRequestId, payload);
     }
 
     public synchronized Optional<TaskRecord> findByTaskId(String taskId) {

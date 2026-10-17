@@ -169,8 +169,13 @@ Expected client output includes:
 ```text
 Task submitted successfully
 status=PENDING
-leaderId=scheduler-1
+leaderId=
 ```
+
+The CLI still uses a fixed request ID/payload and localhost address. Submission is
+repository-backed: repeating the CLI request against the same scheduler process
+returns the same task ID. `leaderId` is empty until leader-aware behavior is added
+in NAM-05. Tasks remain `PENDING` until dispatch/execution features are integrated.
 
 ### Scheduler -> Worker
 

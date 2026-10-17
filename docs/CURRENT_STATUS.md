@@ -2,9 +2,20 @@
 
 **Baseline:** repository setup and RPC smoke-test infrastructure complete.
 
-**Status:** infrastructure baseline, NAM-01/02, BIEU-01 registration, and BIEU-02 execution/result reporting implemented.
+**Status:** infrastructure baseline, NAM-01/02, and BIEU-01/02/03 registration, execution, results, and worker liveness implemented.
 
 ## What already works
+
+### BIEU-03 heartbeat and liveness
+
+Workers send periodic heartbeats on a separate thread, with per-RPC deadlines and
+re-registration when the scheduler no longer recognizes their ID. Scheduler receipt
+time drives `HEALTHY -> SUSPECTED -> UNAVAILABLE`; new heartbeat/registration restores
+health. The shared registry exposes `lastSeenAt` and excludes expired workers from
+`listHealthyWorkers()`. A background monitor and reads refresh liveness.
+
+See [BIEU-03](BIEU-03.md) for configurable intervals, exact timeout semantics, and
+packaged-process kill/restart tests. Detection does not yet trigger task recovery.
 
 ### BIEU-02 execution and result reporting
 
@@ -27,9 +38,9 @@ address instead of creating another worker. Invalid registrations return
 `INVALID_ARGUMENT`. Transient connection failures retry with a per-call deadline.
 
 NAM-03 can inject the same registry and call `listHealthyWorkers()` to obtain worker
-IDs, hosts, ports, and status. Registration initially marks workers `HEALTHY`; this
-does not implement ongoing liveness detection. Heartbeats, recovery, leader checks,
-replication, and scheduler-restart registration remain future work.
+IDs, hosts, ports, status, and last-seen time. BIEU-03 adds heartbeat-based liveness
+and scheduler-restart re-registration. Recovery, leader checks, and replication
+remain future work.
 
 See [BIEU-01 configuration and integration guide](BIEU-01.md) for the API, runtime
 configuration, duplicate semantics, tests, and Compose verification steps.
@@ -119,7 +130,7 @@ The scheduler does not dispatch submitted tasks automatically yet. NAM-02 tests 
 atomic repository creation, mapping, and real loopback gRPC submission/query/error
 behavior, including concurrent duplicate submissions.
 
-### Scheduler -> Worker smoke test
+### Scheduler -> Worker assignment
 
 Relevant files:
 
@@ -129,9 +140,9 @@ Relevant files:
 
 Current behavior:
 
-1. scheduler-side smoke client sends a fixed `Task`;
-2. worker logs task ID, payload, and attempt;
-3. worker returns `accepted=true`.
+1. a dispatcher/test records ownership and attempt in the task repository;
+2. worker validates and queues the `ASSIGNED` task;
+3. worker reports `RUNNING`, computes the payload, then reports a terminal result.
 
 The worker now executes valid scheduler-owned assignments and reports results.
 The old fixed-ID smoke client does not create a scheduler repository assignment;
@@ -163,8 +174,6 @@ Read in this order:
 ## Not implemented yet
 
 - pending-task queue/selection and dispatch;
-- worker heartbeat;
-- worker failure detection;
 - task requeue/reassignment;
 - retry limit;
 - full retry/attempt policy and recovery integration (basic result guards are implemented);

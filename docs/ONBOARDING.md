@@ -142,7 +142,8 @@ Exit code 143 during normal Compose shutdown is expected for Java processes term
 
 Workers now register with the scheduler on startup. For advertised addresses,
 registration retry settings, and the NAM-03 registry interface, see
-[BIEU-01 worker registration](BIEU-01.md). The assignment RPC remains a smoke test.
+[BIEU-01 worker registration](BIEU-01.md). Execution and heartbeat behavior are
+documented in [BIEU-02](BIEU-02.md) and [BIEU-03](BIEU-03.md).
 
 For module-by-module Maven execution, first install local project artifacts:
 
@@ -183,27 +184,17 @@ in NAM-05. Tasks remain `PENDING` until dispatch/execution features are integrat
 
 ### Scheduler -> Worker
 
-Terminal A:
+Run the automated worker scenarios from repository root with Java 21:
 
 ```bash
-cd worker
-mvn org.codehaus.mojo:exec-maven-plugin:3.5.0:java \
-  -Dexec.mainClass=vn.edu.hcmut.distsys.worker.WorkerServer
+mvn clean verify
 ```
 
-Terminal B:
-
-```bash
-cd scheduler-node
-mvn org.codehaus.mojo:exec-maven-plugin:3.5.0:java \
-  -Dexec.mainClass=vn.edu.hcmut.distsys.scheduler.WorkerRpcSmokeClient
-```
-
-Expected scheduler-side output:
-
-```text
-[Scheduler] Worker ACK accepted=true
-```
+Failsafe runs packaged worker processes and verifies registration, execution,
+queryable results, heartbeat during long tasks, and worker kill/restart detection.
+The old fixed-ID `WorkerRpcSmokeClient` does not establish an owned task in the
+scheduler repository, so it is no longer a complete execution demo. NAM-03 must
+record `ASSIGNED` before calling the worker, as described in [BIEU-02](BIEU-02.md).
 
 ## 7. Before starting a feature
 

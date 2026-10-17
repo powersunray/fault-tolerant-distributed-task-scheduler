@@ -9,6 +9,8 @@ import vn.edu.hcmut.distsys.proto.TaskStartedRequest;
 import vn.edu.hcmut.distsys.proto.TaskStartedResponse;
 import vn.edu.hcmut.distsys.proto.TaskResultRequest;
 import vn.edu.hcmut.distsys.proto.TaskResultResponse;
+import vn.edu.hcmut.distsys.proto.WorkerHeartbeatRequest;
+import vn.edu.hcmut.distsys.proto.WorkerHeartbeatResponse;
 import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
 import vn.edu.hcmut.distsys.scheduler.worker.WorkerRegistry;
 
@@ -53,6 +55,16 @@ public final class WorkerSchedulerServiceImpl extends WorkerSchedulerServiceGrpc
             return false;
         }
         return true;
+    }
+
+    @Override
+    public void sendHeartbeat(WorkerHeartbeatRequest request, StreamObserver<WorkerHeartbeatResponse> observer) {
+        if (request.getWorkerId().isBlank()) {
+            observer.onError(Status.INVALID_ARGUMENT.withDescription("worker_id must not be blank").asRuntimeException());
+            return;
+        }
+        observer.onNext(WorkerHeartbeatResponse.newBuilder().setAccepted(registry.heartbeat(request.getWorkerId())).build());
+        observer.onCompleted();
     }
 
     @Override

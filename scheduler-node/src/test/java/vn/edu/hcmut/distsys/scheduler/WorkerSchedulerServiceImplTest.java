@@ -11,6 +11,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import vn.edu.hcmut.distsys.proto.WorkerRegistrationRequest;
+import vn.edu.hcmut.distsys.proto.WorkerHeartbeatRequest;
 import vn.edu.hcmut.distsys.proto.WorkerSchedulerServiceGrpc;
 import vn.edu.hcmut.distsys.scheduler.worker.WorkerRegistry;
 
@@ -51,6 +52,21 @@ class WorkerSchedulerServiceImplTest {
         assertEquals(3, registry.listWorkers().size());
         assertEquals("replacement", registry.findById("worker-1").orElseThrow().host());
         assertEquals(51061, registry.findById("worker-1").orElseThrow().port());
+    }
+
+    @Test
+    void heartbeatUsesArrivalTimeAndDoesNotInventUnknownWorkers() {
+        assertFalse(stub.sendHeartbeat(WorkerHeartbeatRequest.newBuilder().setWorkerId("unknown").build()).getAccepted());
+        stub.registerWorker(request("worker", "localhost", 50061));
+        var before = registry.findById("worker").orElseThrow().lastSeenAt();
+        assertTrue(stub.sendHeartbeat(WorkerHeartbeatRequest.newBuilder().setWorkerId("worker")
+                .setTimestampMs(Long.MAX_VALUE).build()).getAccepted());
+        var after = registry.findById("worker").orElseThrow().lastSeenAt();
+        assertFalse(after.isBefore(before));
+        assertTrue(after.isBefore(java.time.Instant.now().plusSeconds(1)));
+        var error = assertThrows(StatusRuntimeException.class,
+                () -> stub.sendHeartbeat(WorkerHeartbeatRequest.getDefaultInstance()));
+        assertEquals(Status.Code.INVALID_ARGUMENT, error.getStatus().getCode());
     }
 
     @Test

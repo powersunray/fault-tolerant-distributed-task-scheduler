@@ -51,13 +51,14 @@ The repository currently provides:
 - Java 21 + Maven multi-module build;
 - Protobuf/gRPC code generation;
 - repository-backed Client -> Scheduler `SubmitTask`/`GetTaskStatus` with atomic client-request idempotency;
-- Scheduler -> Worker `AssignTask` smoke test;
+- worker registration, bounded task execution, result reporting, and heartbeat liveness;
 - executable shaded JARs;
 - Docker Compose baseline with one scheduler and three workers;
 - GitHub Actions CI for Java 21 Maven verification;
 - PR template and contribution workflow.
 
-This is an **infrastructure / communication baseline**, not the finished scheduler.
+Automatic dispatch, task recovery, scheduler election, and replication remain
+unfinished. See `docs/CURRENT_STATUS.md` for implemented behavior and limitations.
 
 ## Quick build
 

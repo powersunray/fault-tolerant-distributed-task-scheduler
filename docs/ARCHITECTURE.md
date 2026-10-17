@@ -66,10 +66,10 @@ authorization are not yet implemented.
 
 Defined by `SchedulerWorkerService`.
 
-Current smoke test:
+Current assignment behavior:
 - scheduler sends `TaskAssignmentRequest`;
-- worker logs the task;
-- worker returns `accepted=true`.
+- worker validates ownership/status and queues the task in a bounded executor;
+- worker returns acceptance, then reports start and terminal result separately.
 
 Workers now execute `SLEEP`, `FIBONACCI`, and `PRIME_COUNT` through a bounded pool.
 The dispatcher must record `ASSIGNED` before sending the assignment. See [BIEU-02](BIEU-02.md).
@@ -78,18 +78,18 @@ The dispatcher must record `ASSIGNED` before sending the assignment. See [BIEU-0
 
 Defined by `WorkerSchedulerService`.
 
-Implemented BIEU-01 behavior:
+Implemented BIEU-01/02/03 behavior:
 - worker registration with configured advertised addresses;
 - a shared in-memory registry with atomic duplicate-ID replacement;
-- immutable worker listings for the NAM-03 dispatcher.
+- immutable worker listings for the NAM-03 dispatcher;
 - `ReportTaskStarted` and `ReportTaskResult` with atomic task ownership/attempt validation;
 - terminal success/failure output available through client task-status queries.
+- periodic heartbeat with scheduler receipt-time liveness tracking and re-registration.
 
-Registration marks workers healthy initially; ongoing liveness, leader authorization,
-and replication are not implemented. See [BIEU-01](BIEU-01.md).
-
-Planned responsibilities:
-- worker heartbeat;
+Registration marks workers healthy initially; missed heartbeats lead to `SUSPECTED`
+then `UNAVAILABLE`. Only currently healthy workers appear in dispatcher listings.
+Leader authorization, replication, and automatic task recovery remain unimplemented.
+See [BIEU-01](BIEU-01.md), [BIEU-02](BIEU-02.md), and [BIEU-03](BIEU-03.md).
 
 ### Scheduler <-> Scheduler
 

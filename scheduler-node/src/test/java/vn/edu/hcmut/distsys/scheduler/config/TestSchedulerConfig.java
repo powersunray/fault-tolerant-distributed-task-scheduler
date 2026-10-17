@@ -144,17 +144,35 @@ class TestSchedulerConfig {
 
     @ParameterizedTest
     @ValueSource(strings = {
-        "node-2@scheduler-2:8081",
+        "node-2scheduler-2:8081",
         "node-2@scheduler-2", // no port
         "node-2@scheduler-2:abc", // invalid port
         "node-2@scheduler-2:8081,", // trailing comma
-        "@scheduler-2:8081"
+        "@scheduler-2:8081",
+        "node-2@:8081",
+        "node-2@scheduler-2:",
+        "node-2@scheduler-2:99999",
+        "a@b@c:8081"
     })
     void invalidPeer(String input) {
         Map<String, String> env = Map.of(
                 "NODE_ID", "node-1",
                 "PORT", "8080",
                 "PEER_LIST", input);
-        assertThrows(ConfigException.class, () -> SchedulerConfig.parse(env));
+        ConfigException e = assertThrows(ConfigException.class, () -> SchedulerConfig.parse(env));
+        assertTrue(e.getMessage().contains("PEER_LIST"));
+    }
+    
+    @Test 
+    void validPeerWithSpaces() {
+        Map<String, String> env = Map.of(
+                "NODE_ID", "node-1",
+                "PORT", "8080",
+                "PEER_LIST"," node-2@scheduler-2:8081 , node-3@scheduler-3:8082 ");
+        SchedulerConfig config = SchedulerConfig.parse(env);
+        assertEquals(2, config.peerList().size());
+        assertEquals("node-2", config.peerList().get(0).id());
+        assertEquals("node-3", config.peerList().get(1).id());
+        assertEquals(8081, config.peerList().get(0).port());
     }
 }

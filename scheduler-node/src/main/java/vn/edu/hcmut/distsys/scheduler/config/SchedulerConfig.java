@@ -33,11 +33,29 @@ public record SchedulerConfig(
     }
 
     private static List<PeerAddress> parsePeers(String peerList) {
-        return Arrays.stream(peerList.split(",")).map(peer -> {
-            List<String> parts = Arrays.asList(peer.split("@"));
-            List<String> addressParts = Arrays.asList(parts.get(1).split(":"));
-            return new PeerAddress(parts.get(0), addressParts.get(0), Integer.parseInt(addressParts.get(1)));
-        }).toList();
+        List<PeerAddress> peers = new java.util.ArrayList<>();
+        String[] entries = peerList.split(",", -1);
+        for (String entry : entries) {
+            String e = entry.trim();
+            if (e.isBlank()) {
+                throw new ConfigException("Empty peer entry in PEER_LIST");
+            }
+            peers.add(parsePeer(e));
+        }
+        return peers;
+    }
+
+    private static PeerAddress parsePeer(String peer) {
+        List<String> parts = Arrays.asList(peer.split("@", -1));
+        if (parts.size() != 2 || parts.get(0).isBlank() || parts.get(1).isBlank()) {
+            throw new ConfigException("Invalid PEER_LIST format: " + peer);
+        }
+        List<String> addressParts = Arrays.asList(parts.get(1).split(":", -1));
+        if (addressParts.size() != 2 || addressParts.get(0).isBlank() || addressParts.get(1).isBlank()) {
+            throw new ConfigException("Invalid PEER_LIST format: " + peer);
+        }
+        int port = parseIntInRange("PEER_LIST port of " + peer, addressParts.get(1), 1, 65535);
+        return new PeerAddress(parts.get(0), addressParts.get(0), port);
     }
 
     private static String required(Map<String, String> map, String key) {
@@ -45,20 +63,23 @@ public record SchedulerConfig(
             throw new ConfigException("Missing required config: " + key);
         return map.get(key);
     }
+
+    private static int parseIntInRange(String name, String raw, int min, int max) {
+        try {
+            int value = Integer.parseInt(raw.trim());
+            if (value < min || value > max) {
+                throw new ConfigException(name + " must be between " + min + " and " + max + ", got " + raw);
+            }
+            return value;
+        } catch (NumberFormatException e) {
+            throw new ConfigException(name + " must be a number, got '" + raw + "'", e);
+        }
+    }
     
     private static int optionalInt(Map<String, String> map, String key, int defaultValue, int min, int max) {
         if (map.get(key) == null || map.get(key).isBlank()) {
             return defaultValue;
         }
-        
-        try {
-            int value = Integer.parseInt((map.get(key)).trim());
-            if (value < min || value > max) {
-                throw new ConfigException(key + " must be between " + min + " and " + max + ", got " + value);
-            }
-            return value;
-        } catch (NumberFormatException e) {
-            throw new ConfigException("Invalid value for " + key + ": " + map.get(key), e);
-        }
+        return parseIntInRange(key, map.get(key), min, max);
     }
 }

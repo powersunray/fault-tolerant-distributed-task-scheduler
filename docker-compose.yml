@@ -13,6 +13,9 @@ services:
       context: .
       dockerfile: worker/Dockerfile
     container_name: worker-1
+    environment:
+      WORKER_HOST: worker-1
+      SCHEDULER_HOST: scheduler-1
     command: ["50061", "worker-1"]
     ports:
       - "50061:50061"
@@ -22,6 +25,9 @@ services:
       context: .
       dockerfile: worker/Dockerfile
     container_name: worker-2
+    environment:
+      WORKER_HOST: worker-2
+      SCHEDULER_HOST: scheduler-1
     command: ["50062", "worker-2"]
     ports:
       - "50062:50062"
@@ -31,6 +37,9 @@ services:
       context: .
       dockerfile: worker/Dockerfile
     container_name: worker-3
+    environment:
+      WORKER_HOST: worker-3
+      SCHEDULER_HOST: scheduler-1
     command: ["50063", "worker-3"]
     ports:
       - "50063:50063"

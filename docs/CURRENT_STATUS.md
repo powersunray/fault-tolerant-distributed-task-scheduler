@@ -2,9 +2,25 @@
 
 **Baseline:** repository setup and RPC smoke-test infrastructure complete.
 
-**Status:** infrastructure baseline, NAM-01 task domain/repository, and NAM-02 repository-backed client RPCs implemented.
+**Status:** infrastructure baseline, NAM-01 task domain/repository, NAM-02 repository-backed client RPCs, and BIEU-01 worker registration/registry implemented.
 
 ## What already works
+
+### BIEU-01 worker registration and registry
+
+Workers register their configured ID and advertised address after starting their
+assignment RPC server. The scheduler shares one thread-safe `WorkerRegistry` with
+immutable snapshots and stable worker-ID ordering. Duplicate IDs update the existing
+address instead of creating another worker. Invalid registrations return
+`INVALID_ARGUMENT`. Transient connection failures retry with a per-call deadline.
+
+NAM-03 can inject the same registry and call `listHealthyWorkers()` to obtain worker
+IDs, hosts, ports, and status. Registration initially marks workers `HEALTHY`; this
+does not implement ongoing liveness detection. Heartbeats, recovery, leader checks,
+replication, and scheduler-restart registration remain future work.
+
+See [BIEU-01 configuration and integration guide](BIEU-01.md) for the API, runtime
+configuration, duplicate semantics, tests, and Compose verification steps.
 
 ### NAM-01 task domain and in-memory repository
 
@@ -132,7 +148,6 @@ Read in this order:
 ## Not implemented yet
 
 - pending-task queue/selection and dispatch;
-- worker registration;
 - worker execution engine;
 - worker result reporting;
 - worker heartbeat;

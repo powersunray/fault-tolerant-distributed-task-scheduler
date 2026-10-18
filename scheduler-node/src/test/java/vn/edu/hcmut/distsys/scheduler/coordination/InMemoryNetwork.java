@@ -1,5 +1,7 @@
 package vn.edu.hcmut.distsys.scheduler.coordination;
 
+import vn.edu.hcmut.distsys.proto.SchedulerHeartbeatRequest;
+import vn.edu.hcmut.distsys.proto.SchedulerHeartbeatResponse;
 import vn.edu.hcmut.distsys.proto.VoteRequest;
 import vn.edu.hcmut.distsys.proto.VoteResponse;
 
@@ -9,6 +11,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Function;
 
 /**
  * Test stand-in for the gRPC network between scheduler nodes. Requests are delivered
@@ -29,6 +32,10 @@ final class InMemoryNetwork implements AutoCloseable {
         disconnected.add(nodeId);
     }
 
+    void reconnect(String nodeId) {
+        disconnected.remove(nodeId);
+    }
+
     PeerClient client(String from, String to) {
         return new PeerClient() {
             @Override
@@ -38,16 +45,25 @@ final class InMemoryNetwork implements AutoCloseable {
 
             @Override
             public CompletableFuture<VoteResponse> requestVote(VoteRequest request) {
-                if (disconnected.contains(from) || disconnected.contains(to)) {
-                    return CompletableFuture.failedFuture(new RuntimeException("unreachable: " + to));
-                }
-                return CompletableFuture.supplyAsync(() -> nodes.get(to).handleRequestVote(request), delivery);
+                return deliver(from, to, target -> target.handleRequestVote(request));
+            }
+
+            @Override
+            public CompletableFuture<SchedulerHeartbeatResponse> sendHeartbeat(SchedulerHeartbeatRequest request) {
+                return deliver(from, to, target -> target.handleHeartbeat(request));
             }
 
             @Override
             public void close() {
             }
         };
+    }
+
+    private <T> CompletableFuture<T> deliver(String from, String to, Function<ElectionManager, T> call) {
+        if (disconnected.contains(from) || disconnected.contains(to)) {
+            return CompletableFuture.failedFuture(new RuntimeException("unreachable: " + to));
+        }
+        return CompletableFuture.supplyAsync(() -> call.apply(nodes.get(to)), delivery);
     }
 
     @Override

@@ -35,14 +35,16 @@ public class SchedulerServer {
         InMemoryTaskRepository repository = new InMemoryTaskRepository();
         CoordinationState coordination = new CoordinationState(config.nodeId());
 
-        // A vote request must give up well before the next election round starts.
-        long voteRpcTimeoutMs = Math.max(1, config.electionTimeoutMinMs() / 2);
+        // An RPC must give up before the next heartbeat round and well before the next
+        // election round starts.
+        long rpcTimeoutMs = Math.max(1,
+                Math.min(config.heartbeatIntervalMs(), config.electionTimeoutMinMs() / 2));
         List<PeerClient> peers = config.peerList().stream()
-                .<PeerClient>map(peer -> new GrpcPeerClient(peer, voteRpcTimeoutMs))
+                .<PeerClient>map(peer -> new GrpcPeerClient(peer, rpcTimeoutMs))
                 .toList();
 
         ScheduledExecutorService electionTimer = Executors.newSingleThreadScheduledExecutor(runnable -> {
-            Thread thread = new Thread(runnable, "election-timer");
+            Thread thread = new Thread(runnable, "coordination-timer");
             thread.setDaemon(true);
             return thread;
         });
@@ -51,6 +53,7 @@ public class SchedulerServer {
                 peers,
                 config.electionTimeoutMinMs(),
                 config.electionTimeoutMaxMs(),
+                config.heartbeatIntervalMs(),
                 new Random(),
                 electionTimer,
                 (nodeId, term) -> { /* already logged by ElectionManager */ });

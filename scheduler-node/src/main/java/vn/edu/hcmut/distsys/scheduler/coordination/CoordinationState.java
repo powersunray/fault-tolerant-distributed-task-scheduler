@@ -95,6 +95,17 @@ public final class CoordinationState {
     }
 
     /**
+     * A heartbeat from {@code leader} for {@code term}. A stale term is rejected so the
+     * sender learns our term and steps down; otherwise the sender is this node's leader.
+     */
+    public synchronized HeartbeatDecision handleHeartbeat(long term, String leader) {
+        String previousLeader = leaderId;
+        boolean accepted = acceptLeader(term, leader);
+        boolean newLeader = accepted && !leader.equals(previousLeader);
+        return new HeartbeatDecision(accepted, currentTerm, newLeader);
+    }
+
+    /**
      * Decide a RequestVote from {@code candidateId} for {@code term}. At most one vote is
      * granted per term: the check and the recording of the vote happen under one lock.
      *

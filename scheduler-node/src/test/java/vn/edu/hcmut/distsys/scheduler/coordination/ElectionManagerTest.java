@@ -2,6 +2,8 @@ package vn.edu.hcmut.distsys.scheduler.coordination;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import vn.edu.hcmut.distsys.proto.SchedulerHeartbeatRequest;
+import vn.edu.hcmut.distsys.proto.SchedulerHeartbeatResponse;
 import vn.edu.hcmut.distsys.proto.VoteRequest;
 import vn.edu.hcmut.distsys.proto.VoteResponse;
 
@@ -148,6 +150,61 @@ class ElectionManagerTest {
         assertFalse(state.snapshot().role() == Role.LEADER);
     }
 
+    @Test
+    void newLeaderSendsHeartbeatToEveryPeerImmediately() {
+        List<ScriptedPeer> peers = peers(2, ScriptedPeer::grant);
+        startElection(peers).onElectionTimeout(); // wins term 1
+
+        SchedulerHeartbeatRequest expected =
+                SchedulerHeartbeatRequest.newBuilder().setLeaderId("node-1").setTerm(1).build();
+        for (ScriptedPeer peer : peers) {
+            assertEquals(List.of(expected), peer.heartbeats);
+        }
+    }
+
+    @Test
+    void leaderStepsDownWhenHeartbeatReplyCarriesHigherTerm() {
+        ScriptedPeer newer = ScriptedPeer.grant("node-2").answeringHeartbeatsWithTerm(5);
+        startElection(List.of(newer, ScriptedPeer.grant("node-3"))).onElectionTimeout();
+
+        assertEquals(new CoordinationSnapshot(Role.FOLLOWER, 5, null, null), state.snapshot());
+    }
+
+    @Test
+    void followerAcceptsHeartbeatAndRecordsLeader() {
+        ElectionManager manager = startElection(List.of());
+
+        SchedulerHeartbeatResponse response = manager.handleHeartbeat(
+                SchedulerHeartbeatRequest.newBuilder().setLeaderId("node-2").setTerm(3).build());
+
+        assertTrue(response.getAccepted());
+        assertEquals(3, response.getCurrentTerm());
+        assertEquals(new CoordinationSnapshot(Role.FOLLOWER, 3, null, "node-2"), state.snapshot());
+    }
+
+    @Test
+    void candidateReturnsToFollowerOnHeartbeatFromWinnerOfSameTerm() {
+        ElectionManager manager = startElection(peers(2, ScriptedPeer::deny));
+        manager.onElectionTimeout(); // candidate in term 1
+
+        assertTrue(manager.handleHeartbeat(
+                SchedulerHeartbeatRequest.newBuilder().setLeaderId("node-2").setTerm(1).build()).getAccepted());
+        assertEquals(new CoordinationSnapshot(Role.FOLLOWER, 1, "node-1", "node-2"), state.snapshot());
+    }
+
+    @Test
+    void staleHeartbeatIsRejectedWithCurrentTerm() {
+        ElectionManager manager = startElection(List.of());
+        state.observeTerm(4);
+
+        SchedulerHeartbeatResponse response = manager.handleHeartbeat(
+                SchedulerHeartbeatRequest.newBuilder().setLeaderId("node-2").setTerm(3).build());
+
+        assertFalse(response.getAccepted());
+        assertEquals(4, response.getCurrentTerm());
+        assertEquals(null, state.snapshot().leaderId());
+    }
+
     private ElectionManager startElection(List<ScriptedPeer> peers) {
         ElectionManager manager = newElection(peers);
         manager.start();
@@ -155,7 +212,7 @@ class ElectionManagerTest {
     }
 
     private ElectionManager newElection(List<ScriptedPeer> peers) {
-        election = new ElectionManager(state, new ArrayList<>(peers), NEVER_MS, NEVER_MS,
+        election = new ElectionManager(state, new ArrayList<>(peers), NEVER_MS, NEVER_MS, NEVER_MS,
                 new Random(1), timer, (nodeId, term) -> electedTerms.add(term));
         return election;
     }
@@ -173,15 +230,34 @@ class ElectionManagerTest {
                 VoteResponse.newBuilder().setVoteGranted(true).setCurrentTerm(term).build());
     }
 
-    /** Peer whose answer to each vote request is decided by a script; records every request. */
+    /**
+     * Peer whose answer to each vote request is decided by a script; it accepts heartbeats
+     * unless given a heartbeat script. Records every request.
+     */
     private static final class ScriptedPeer implements PeerClient {
         private final String id;
         private final Function<VoteRequest, CompletableFuture<VoteResponse>> script;
+        private Function<SchedulerHeartbeatRequest, CompletableFuture<SchedulerHeartbeatResponse>> heartbeatScript =
+                request -> CompletableFuture.completedFuture(SchedulerHeartbeatResponse.newBuilder()
+                        .setAccepted(true).setCurrentTerm(request.getTerm()).build());
         final List<VoteRequest> requests = new ArrayList<>();
+        final List<SchedulerHeartbeatRequest> heartbeats = new ArrayList<>();
 
         ScriptedPeer(String id, Function<VoteRequest, CompletableFuture<VoteResponse>> script) {
             this.id = id;
             this.script = script;
+        }
+
+        ScriptedPeer answeringHeartbeatsWithTerm(long term) {
+            heartbeatScript = request -> CompletableFuture.completedFuture(SchedulerHeartbeatResponse.newBuilder()
+                    .setAccepted(false).setCurrentTerm(term).build());
+            return this;
+        }
+
+        @Override
+        public CompletableFuture<SchedulerHeartbeatResponse> sendHeartbeat(SchedulerHeartbeatRequest request) {
+            heartbeats.add(request);
+            return heartbeatScript.apply(request);
         }
 
         static ScriptedPeer grant(String id) {

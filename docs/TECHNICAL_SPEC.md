@@ -415,6 +415,10 @@ lastLogIndex
 lastLogTerm
 ```
 
+Implementation (`CoordinationState` in `scheduler-node`): `role`, `currentTerm`, `votedFor`, and `leaderId` are guarded by a single lock and change only through atomic transition methods (`becomeCandidate`, `observeTerm`, `acceptLeader`, `becomeLeader`). Readers that need several fields together take a `CoordinationSnapshot` under the same lock. No RPC is made while the lock is held.
+
+Known limitation — persistence: `currentTerm` and `votedFor` are kept in memory only. Raft requires both to be written to stable storage before a node replies to any RPC. Without that, a node that votes, crashes, and restarts within the same term can vote again for a different candidate, so two candidates could each collect a majority and two leaders could exist in one term. In this project, a restarted node starts at term 0 and adopts the current term from the first message it receives; the double-vote window only exists if the restart happens before that term ends. This limitation is accepted for the mini-project scope and is listed in the report.
+
 ### 9.3 Election behavior
 
 1. Every node starts as `FOLLOWER`.
@@ -485,11 +489,13 @@ Validation rules:
 
 The last four rules are enforced in the `SchedulerConfig` record constructor, so they hold for every instance, not only for configurations parsed from the environment.
 
-> **TODO (Huy):** add the design reasoning for these rules, in your own words:
-> - why a node listed in its own `PEER_LIST`, or a duplicate peer ID, breaks quorum and vote counting;
-> - why the election timeout window must have `MIN < MAX` (randomization) and why the heartbeat must be shorter than `MIN`;
-> - why single timing values are only required to be positive, while 1500–3000 ms is a default and not a limit;
-> - the decision to enforce only strict `<` without a safety margin between heartbeat and timeout, and its consequence.
+Rationale:
+
+- **Self or duplicate peers break quorum.** The cluster size, and therefore the majority, is derived from `PEER_LIST`. A node listed in its own peer list counts itself twice, so the cluster looks larger than it is and the majority becomes unreachable after a single failure. A duplicate peer ID lets one node's vote be counted twice, which can produce a false majority and two leaders in one term. Votes are additionally counted as a set of voter IDs, so a duplicate response can never count twice.
+- **`MIN < MAX`.** Each election round picks a new random timeout in `[MIN, MAX]`. Randomization makes it unlikely that two nodes time out together, so split votes do not repeat round after round. `MIN == MAX` would remove the randomness.
+- **Heartbeat shorter than `MIN`.** A follower that waits less than one heartbeat interval times out between heartbeats from a healthy leader and starts unnecessary elections, raising the term on every round.
+- **Single values only need to be positive.** 1500–3000 ms is the *default* window, not a limit. Fast test configurations (for example 150–300 ms), slow environments, and slowed-down demos are all legitimate. The safety-relevant rules are relations between values, which are checked above.
+- **No enforced safety margin.** Only the strict inequalities are enforced. A configuration such as heartbeat 1499 ms with `MIN` 1500 ms is accepted, even though one slightly late heartbeat would then trigger an election. Choosing a comfortable margin (typically `MIN` of several heartbeats) is left to the operator; the defaults use a 3x margin.
 
 ---
 

@@ -46,7 +46,11 @@ Current behavior:
 
 The worker does not yet perform the computation or report a result.
 
-### Scheduler configuration (HUY-01, in progress)
+### Scheduler coordination state (HUY-01)
+
+`scheduler-node` has a `coordination` package with `CoordinationState`: role (`FOLLOWER`/`CANDIDATE`/`LEADER`), `currentTerm`, `votedFor`, and `leaderId`, guarded by one lock and changed only through atomic transitions. Unit tests cover every transition, the late-vote case, and a multi-threaded stress test of the invariants. Term and vote are not persisted across restarts (known limitation, `docs/TECHNICAL_SPEC.md` section 9.2).
+
+### Scheduler configuration (HUY-01)
 
 `scheduler-node` has a `config` package that parses and validates node configuration from environment variables (`NODE_ID`, `PORT`, `PEER_LIST`, heartbeat and election timeouts). See `docs/TECHNICAL_SPEC.md` section 9.6 for variables, defaults, and validation rules. Unit tests cover parsing, defaults, and every validation rule (`mvn -pl scheduler-node test`).
 
@@ -90,7 +94,6 @@ Read in this order:
 - task requeue/reassignment;
 - retry limit;
 - stale result rejection;
-- scheduler role/term state;
 - leader heartbeat;
 - RequestVote election;
 - quorum election;

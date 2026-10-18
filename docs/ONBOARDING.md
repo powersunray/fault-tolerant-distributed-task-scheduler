@@ -174,8 +174,15 @@ Expected client output includes:
 ```text
 Task submitted successfully
 status=PENDING
-leaderId=node-1
+leaderId=
 ```
+
+`leaderId` is empty here because a single scheduler cannot win a majority of the three-node cluster, so no leader is known. With all three schedulers running (for example via Docker Compose), it shows the current leader.
+
+The CLI still uses a fixed request ID/payload and localhost address. Submission is
+repository-backed: repeating the CLI request against the same scheduler process
+returns the same task ID. `leaderId` is empty until leader-aware behavior is added
+in NAM-05. Tasks remain `PENDING` until dispatch/execution features are integrated.
 
 ### Scheduler -> Worker
 

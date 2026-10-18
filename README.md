@@ -50,7 +50,7 @@ The repository currently provides:
 
 - Java 21 + Maven multi-module build;
 - Protobuf/gRPC code generation;
-- Client -> Scheduler `SubmitTask` smoke test;
+- repository-backed Client -> Scheduler `SubmitTask`/`GetTaskStatus` with atomic client-request idempotency;
 - Scheduler -> Worker `AssignTask` smoke test;
 - executable shaded JARs;
 - Docker Compose with three scheduler nodes and three workers;

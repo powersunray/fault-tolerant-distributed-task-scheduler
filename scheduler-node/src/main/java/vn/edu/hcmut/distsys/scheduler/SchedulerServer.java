@@ -8,6 +8,7 @@ import vn.edu.hcmut.distsys.scheduler.coordination.CoordinationState;
 import vn.edu.hcmut.distsys.scheduler.coordination.ElectionManager;
 import vn.edu.hcmut.distsys.scheduler.coordination.GrpcPeerClient;
 import vn.edu.hcmut.distsys.scheduler.coordination.PeerClient;
+import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
 
 import java.util.List;
 import java.util.Random;
@@ -31,6 +32,7 @@ public class SchedulerServer {
 
         System.out.println("[Scheduler] Starting with " + config);
 
+        InMemoryTaskRepository repository = new InMemoryTaskRepository();
         CoordinationState coordination = new CoordinationState(config.nodeId());
 
         // A vote request must give up well before the next election round starts.
@@ -55,7 +57,7 @@ public class SchedulerServer {
 
         Server server =
                 ServerBuilder.forPort(config.port())
-                        .addService(new ClientSchedulerServiceImpl(coordination))
+                        .addService(new ClientSchedulerServiceImpl(repository, coordination))
                         .addService(new SchedulerCoordinationServiceImpl(election))
                         .build()
                         .start();

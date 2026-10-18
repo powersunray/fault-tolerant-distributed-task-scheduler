@@ -138,6 +138,54 @@ class CoordinationStateTest {
     }
 
     @Test
+    void grantsFirstVoteRequestOfNewTermAndAdoptsTheTerm() {
+        assertEquals(new VoteDecision(true, 2), state.handleVoteRequest(2, "node-2"));
+
+        assertEquals(new CoordinationSnapshot(Role.FOLLOWER, 2, "node-2", null), state.snapshot());
+    }
+
+    @Test
+    void grantsAtMostOneCandidatePerTerm() {
+        state.handleVoteRequest(2, "node-2");
+
+        assertEquals(new VoteDecision(false, 2), state.handleVoteRequest(2, "node-3"));
+        assertEquals("node-2", state.snapshot().votedFor());
+    }
+
+    @Test
+    void repeatedRequestFromSameCandidateIsGrantedAgain() {
+        // A retried RPC must get the same answer, not look like a second vote.
+        state.handleVoteRequest(2, "node-2");
+
+        assertEquals(new VoteDecision(true, 2), state.handleVoteRequest(2, "node-2"));
+    }
+
+    @Test
+    void rejectsVoteRequestFromOlderTerm() {
+        state.observeTerm(5);
+
+        assertEquals(new VoteDecision(false, 5), state.handleVoteRequest(4, "node-2"));
+        assertNull(state.snapshot().votedFor());
+    }
+
+    @Test
+    void candidateDoesNotVoteForRivalInItsOwnTerm() {
+        long term = state.becomeCandidate().getAsLong();
+
+        assertEquals(new VoteDecision(false, term), state.handleVoteRequest(term, "node-2"));
+        assertEquals(Role.CANDIDATE, state.snapshot().role());
+    }
+
+    @Test
+    void higherTermVoteRequestMakesLeaderStepDownAndVote() {
+        long term = state.becomeCandidate().getAsLong();
+        state.becomeLeader(term);
+
+        assertEquals(new VoteDecision(true, term + 1), state.handleVoteRequest(term + 1, "node-2"));
+        assertEquals(new CoordinationSnapshot(Role.FOLLOWER, term + 1, "node-2", null), state.snapshot());
+    }
+
+    @Test
     void invariantsHoldUnderConcurrentTransitions() throws Exception {
         int threads = 8;
         int operationsPerThread = 20_000;
@@ -155,10 +203,11 @@ class CoordinationStateTest {
                 long lastTermSeen = 0;
                 for (int i = 0; i < operationsPerThread; i++) {
                     long current = state.snapshot().currentTerm();
-                    switch (random.nextInt(4)) {
+                    switch (random.nextInt(5)) {
                         case 0 -> state.becomeCandidate();
                         case 1 -> state.observeTerm(current + random.nextInt(2));
                         case 2 -> state.becomeLeader(current);
+                        case 3 -> state.handleVoteRequest(current + random.nextInt(2), "node-" + (2 + random.nextInt(3)));
                         default -> {
                             try {
                                 state.acceptLeader(current + 1, "node-2");

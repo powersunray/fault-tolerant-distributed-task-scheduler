@@ -434,6 +434,15 @@ Known limitation — persistence: `currentTerm` and `votedFor` are kept in memor
 7. Any node receiving a message with a higher term updates its term and becomes follower.
 8. A candidate that fails to get a majority waits for another randomized timeout and retries.
 
+Implementation (`ElectionManager`, HUY-02): steps 1, 3, 4, 5, 7 and 8 are implemented; steps 2 and 6 (leader heartbeat) come with HUY-03. Details:
+
+- the election timer is re-armed with a new random delay in `[ELECTION_TIMEOUT_MIN_MS, ELECTION_TIMEOUT_MAX_MS]` whenever an election starts and whenever the node grants a vote; a timeout on a leader is ignored;
+- votes for one election are collected as a set of voter IDs, so a repeated response is counted once; majority = `(cluster size / 2) + 1` with cluster size = peers + 1;
+- `RequestVote` RPCs carry a deadline of `ELECTION_TIMEOUT_MIN_MS / 2`; an unanswered request counts as no vote (suspected unreachable);
+- leadership is taken only if the node is still candidate in the election's term (`becomeLeader(term)`), so votes arriving after a newer term was seen are ignored.
+
+Until heartbeats exist, followers keep timing out, so leadership moves to a new term roughly every election timeout. Election safety (at most one leader per term) does not depend on heartbeats and is covered by repeated three-node tests.
+
 ### 9.4 Voting rule
 
 A vote is granted only if:
@@ -441,6 +450,8 @@ A vote is granted only if:
 - candidate term is not older than receiver term;
 - receiver has not already voted for another node in that term;
 - candidate's replicated log is at least as up-to-date as the receiver's log.
+
+Implementation note: the first two conditions are implemented in `CoordinationState.handleVoteRequest`. The log condition is deferred to the replicated log (HUY-04): until then every node's log is empty, so it always holds. Implementing it requires adding `last_log_index` and `last_log_term` to `VoteRequest` in `scheduler.proto` (new field numbers, coordinated with the team).
 
 ### 9.5 Default timing configuration
 

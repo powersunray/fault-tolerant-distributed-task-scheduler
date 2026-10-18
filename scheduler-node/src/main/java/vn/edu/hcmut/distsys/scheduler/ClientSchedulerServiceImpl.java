@@ -5,16 +5,17 @@ import vn.edu.hcmut.distsys.proto.ClientSchedulerServiceGrpc;
 import vn.edu.hcmut.distsys.proto.SubmitTaskRequest;
 import vn.edu.hcmut.distsys.proto.SubmitTaskResponse;
 import vn.edu.hcmut.distsys.proto.TaskStatus;
+import vn.edu.hcmut.distsys.scheduler.coordination.CoordinationState;
 
 import java.util.UUID;
 
 public class ClientSchedulerServiceImpl
         extends ClientSchedulerServiceGrpc.ClientSchedulerServiceImplBase {
 
-    private final String nodeId;
+    private final CoordinationState coordination;
 
-    public ClientSchedulerServiceImpl(String nodeId) {
-        this.nodeId = nodeId;
+    public ClientSchedulerServiceImpl(CoordinationState coordination) {
+        this.coordination = coordination;
     }
 
     @Override
@@ -23,6 +24,7 @@ public class ClientSchedulerServiceImpl
             StreamObserver<SubmitTaskResponse> responseObserver) {
 
         String taskId = UUID.randomUUID().toString();
+        String knownLeader = coordination.snapshot().leaderId();
 
         System.out.println(
                 "[Scheduler] Received task request: clientRequestId="
@@ -35,9 +37,8 @@ public class ClientSchedulerServiceImpl
                 SubmitTaskResponse.newBuilder()
                         .setTaskId(taskId)
                         .setStatus(TaskStatus.PENDING)
-                        // Placeholder until election (HUY-02): every node reports itself.
-                        // The real value must come from the coordination state's leaderId.
-                        .setLeaderId(nodeId)
+                        // Empty while no leader is known (for example during an election).
+                        .setLeaderId(knownLeader == null ? "" : knownLeader)
                         .build();
 
         responseObserver.onNext(response);

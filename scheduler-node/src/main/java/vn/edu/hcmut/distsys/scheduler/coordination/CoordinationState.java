@@ -95,6 +95,23 @@ public final class CoordinationState {
     }
 
     /**
+     * Decide a RequestVote from {@code candidateId} for {@code term}. At most one vote is
+     * granted per term: the check and the recording of the vote happen under one lock.
+     *
+     * <p>The "candidate's log is at least as up-to-date" rule (spec 9.4) is added with the
+     * replicated log (HUY-04); until then every log is empty, so it always holds.
+     */
+    public synchronized VoteDecision handleVoteRequest(long term, String candidateId) {
+        observeTerm(term);
+        boolean granted = term == currentTerm
+                && (votedFor == null || votedFor.equals(candidateId));
+        if (granted) {
+            votedFor = candidateId;
+        }
+        return new VoteDecision(granted, currentTerm);
+    }
+
+    /**
      * Votes from a majority arrived for {@code electionTerm}. Votes travel over the
      * network and may arrive late, so leadership is taken only if this node is still a
      * candidate in that same term.

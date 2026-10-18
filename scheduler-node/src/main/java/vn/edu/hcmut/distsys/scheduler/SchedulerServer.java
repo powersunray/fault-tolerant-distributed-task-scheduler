@@ -4,6 +4,15 @@ import io.grpc.Server;
 import io.grpc.ServerBuilder;
 import vn.edu.hcmut.distsys.scheduler.config.ConfigException;
 import vn.edu.hcmut.distsys.scheduler.config.SchedulerConfig;
+import vn.edu.hcmut.distsys.scheduler.coordination.CoordinationState;
+import vn.edu.hcmut.distsys.scheduler.coordination.ElectionManager;
+import vn.edu.hcmut.distsys.scheduler.coordination.GrpcPeerClient;
+import vn.edu.hcmut.distsys.scheduler.coordination.PeerClient;
+
+import java.util.List;
+import java.util.Random;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 
 public class SchedulerServer {
 
@@ -22,9 +31,32 @@ public class SchedulerServer {
 
         System.out.println("[Scheduler] Starting with " + config);
 
+        CoordinationState coordination = new CoordinationState(config.nodeId());
+
+        // A vote request must give up well before the next election round starts.
+        long voteRpcTimeoutMs = Math.max(1, config.electionTimeoutMinMs() / 2);
+        List<PeerClient> peers = config.peerList().stream()
+                .<PeerClient>map(peer -> new GrpcPeerClient(peer, voteRpcTimeoutMs))
+                .toList();
+
+        ScheduledExecutorService electionTimer = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "election-timer");
+            thread.setDaemon(true);
+            return thread;
+        });
+        ElectionManager election = new ElectionManager(
+                coordination,
+                peers,
+                config.electionTimeoutMinMs(),
+                config.electionTimeoutMaxMs(),
+                new Random(),
+                electionTimer,
+                (nodeId, term) -> { /* already logged by ElectionManager */ });
+
         Server server =
                 ServerBuilder.forPort(config.port())
-                        .addService(new ClientSchedulerServiceImpl(config.nodeId()))
+                        .addService(new ClientSchedulerServiceImpl(coordination))
+                        .addService(new SchedulerCoordinationServiceImpl(election))
                         .build()
                         .start();
 
@@ -32,9 +64,14 @@ public class SchedulerServer {
                 "[Scheduler] " + config.nodeId() + " gRPC server started on port " + config.port()
         );
 
+        election.start();
+
         Runtime.getRuntime().addShutdownHook(
                 new Thread(() -> {
                     System.out.println("[Scheduler] Shutting down");
+                    election.stop();
+                    electionTimer.shutdownNow();
+                    peers.forEach(PeerClient::close);
                     server.shutdown();
                 })
         );

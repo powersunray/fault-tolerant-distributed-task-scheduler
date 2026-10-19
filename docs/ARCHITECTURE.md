@@ -59,26 +59,50 @@ Current NAM-02 behavior:
 - `leader_id` is the leader this node currently knows from the election (HUY-02); it is empty while an election is in progress. Rejecting or redirecting requests sent to a follower is NAM-05.
 
 The server injects one shared in-memory repository into the service. These are
-process-local operations; dispatch, replication, majority commit, and leader
+process-local operations; replication, majority commit, and leader
 authorization are not yet implemented.
 
 ### Scheduler -> Worker
 
 Defined by `SchedulerWorkerService`.
 
-Current smoke test:
-- scheduler sends `TaskAssignmentRequest`;
-- worker logs the task;
-- worker returns `accepted=true`.
+NAM-03 starts one polling `TaskDispatcher` with the shared repository and worker
+registry. Each cycle selects a creation-time/task-ID ordered snapshot of pending
+tasks and uses round-robin over `listHealthyWorkers()` in stable worker-ID order.
+An atomic repository claim rechecks `PENDING`, records worker ownership, and
+increments the attempt before sending `AssignTask`. Initial assignment uses attempt 1.
+Repository state is authoritative; there is no independent pending queue.
 
-The worker does not yet execute real task logic.
+The assignment client uses the worker's advertised host/port, a finite RPC deadline,
+and a channel closed after each call. An ACK with `accepted=true` leaves `ASSIGNED`.
+Rejection/error/deadline conditionally requeues only the unchanged assignment,
+clears ownership, and retains the consumed attempt. It is eligible again in a later
+cycle with the next attempt number. A cycle never immediately retries its own failure.
+Server shutdown stops dispatch and cancels in-flight delivery.
+
+Ambiguous transport failure can lead to duplicate physical execution after requeue;
+this is at-least-once behavior, not exactly-once. BIEU-02 owns execution/result
+reporting, NAM-04 owns result validation/retry limits, and BIEU-03/BIEU-04 own ongoing
+worker liveness and failed-worker recovery. Registered health alone is not liveness
+evidence. Leader authorization and majority-committed dispatch are not yet implemented.
+
+The current worker only logs the assignment and acknowledges it. The manual
+`WorkerRpcSmokeClient` remains available. See [current status](CURRENT_STATUS.md)
+for dispatch interval/deadline configuration and implementation limits.
 
 ### Worker -> Scheduler
 
 Defined by `WorkerSchedulerService`.
 
+Implemented BIEU-01 behavior:
+- worker registration with configured advertised addresses;
+- a shared in-memory registry with atomic duplicate-ID replacement;
+- immutable worker listings for the NAM-03 dispatcher.
+
+Registration marks workers healthy initially; ongoing liveness, leader authorization,
+and replication are not implemented. See [BIEU-01](BIEU-01.md).
+
 Planned responsibilities:
-- worker registration;
 - worker heartbeat;
 - task result reporting.
 

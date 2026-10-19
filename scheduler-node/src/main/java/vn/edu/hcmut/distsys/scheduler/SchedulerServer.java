@@ -9,11 +9,13 @@ import vn.edu.hcmut.distsys.scheduler.coordination.ElectionManager;
 import vn.edu.hcmut.distsys.scheduler.coordination.GrpcPeerClient;
 import vn.edu.hcmut.distsys.scheduler.coordination.PeerClient;
 import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
+import vn.edu.hcmut.distsys.scheduler.worker.WorkerRegistry;
 
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 public class SchedulerServer {
 
@@ -33,6 +35,10 @@ public class SchedulerServer {
         System.out.println("[Scheduler] Starting with " + config);
 
         InMemoryTaskRepository repository = new InMemoryTaskRepository();
+        WorkerRegistry workerRegistry = new WorkerRegistry();
+        TaskDispatcher dispatcher = new TaskDispatcher(repository, workerRegistry,
+                Long.parseLong(System.getenv().getOrDefault("DISPATCH_INTERVAL_MS", "250")),
+                Long.parseLong(System.getenv().getOrDefault("ASSIGNMENT_TIMEOUT_MS", "2000")));
         CoordinationState coordination = new CoordinationState(config.nodeId());
 
         // A vote request must give up well before the next election round starts.
@@ -58,6 +64,7 @@ public class SchedulerServer {
         Server server =
                 ServerBuilder.forPort(config.port())
                         .addService(new ClientSchedulerServiceImpl(repository, coordination))
+                        .addService(new WorkerSchedulerServiceImpl(workerRegistry))
                         .addService(new SchedulerCoordinationServiceImpl(election))
                         .build()
                         .start();
@@ -74,10 +81,24 @@ public class SchedulerServer {
                     election.stop();
                     electionTimer.shutdownNow();
                     peers.forEach(PeerClient::close);
-                    server.shutdown();
+                    try {
+                        dispatcher.close();
+                    } finally {
+                        server.shutdownNow();
+                    }
                 })
         );
 
-        server.awaitTermination();
+        try {
+            dispatcher.start();
+            server.awaitTermination();
+        } finally {
+            try {
+                dispatcher.close();
+            } finally {
+                server.shutdownNow();
+                server.awaitTermination(5, TimeUnit.SECONDS);
+            }
+        }
     }
 }

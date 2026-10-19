@@ -140,6 +140,10 @@ Exit code 143 during normal Compose shutdown is expected for Java processes term
 
 ## 6. Run the current RPC smoke tests manually
 
+Workers now register with the scheduler on startup. For advertised addresses,
+registration retry settings, and the NAM-03 registry interface, see
+[BIEU-01 worker registration](BIEU-01.md). The assignment RPC remains a smoke test.
+
 For module-by-module Maven execution, first install local project artifacts:
 
 ```bash

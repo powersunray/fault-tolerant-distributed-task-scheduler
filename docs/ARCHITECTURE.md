@@ -77,8 +77,15 @@ The worker does not yet execute real task logic.
 
 Defined by `WorkerSchedulerService`.
 
+Implemented BIEU-01 behavior:
+- worker registration with configured advertised addresses;
+- a shared in-memory registry with atomic duplicate-ID replacement;
+- immutable worker listings for the NAM-03 dispatcher.
+
+Registration marks workers healthy initially; ongoing liveness, leader authorization,
+and replication are not implemented. See [BIEU-01](BIEU-01.md).
+
 Planned responsibilities:
-- worker registration;
 - worker heartbeat;
 - task result reporting.
 

@@ -2,9 +2,25 @@
 
 **Baseline:** repository setup and RPC smoke-test infrastructure complete.
 
-**Status:** infrastructure baseline, NAM-01 task domain/repository, NAM-02 repository-backed client RPCs, HUY-01 scheduler configuration/coordination state, HUY-02 leader election, and HUY-03 leader heartbeat implemented.
+**Status:** NAM-01 task domain/repository, NAM-02 client RPCs, BIEU-01 worker registration/registry, NAM-03 dispatch/assignment, HUY-01 scheduler configuration/coordination state, HUY-02 leader election, and HUY-03 leader heartbeat implemented on the infrastructure baseline.
 
 ## What already works
+
+### BIEU-01 worker registration and registry
+
+Workers register their configured ID and advertised address after starting their
+assignment RPC server. The scheduler shares one thread-safe `WorkerRegistry` with
+immutable snapshots and stable worker-ID ordering. Duplicate IDs update the existing
+address instead of creating another worker. Invalid registrations return
+`INVALID_ARGUMENT`. Transient connection failures retry with a per-call deadline.
+
+NAM-03 injects the same registry and calls `listHealthyWorkers()` to obtain worker
+IDs, hosts, ports, and status. Registration initially marks workers `HEALTHY`; this
+does not implement ongoing liveness detection. Heartbeats, recovery, leader checks,
+replication, and scheduler-restart registration remain future work.
+
+See [BIEU-01 configuration and integration guide](BIEU-01.md) for the API, runtime
+configuration, duplicate semantics, tests, and Compose verification steps.
 
 ### NAM-01 task domain and in-memory repository
 
@@ -22,8 +38,9 @@ Supported transitions are `PENDING -> ASSIGNED/FAILED`,
 
 Creation requires nonblank task and client request IDs and starts at attempt zero.
 Assignment requires a worker ID and a caller-supplied positive attempt. Requeue
-clears the worker and retains the attempt; retry increments, stale-result checks,
-and retry limits remain NAM-04 work. Completion requires a non-null result (empty
+clears the worker and retains the attempt. NAM-03 atomically derives assignment
+attempts from current repository state; stale-result checks and retry limits remain
+NAM-04 work. Completion requires a non-null result (empty
 output is allowed). Failure retains the last worker, if any, for diagnostics.
 Payloads remain opaque strings; no task-type parser or executor is introduced.
 
@@ -87,11 +104,58 @@ deferred to NAM-05. Idempotency is process-local and lasts only for the lifetime
 the in-memory repository; replication, persistence, and majority commit are absent.
 
 The client CLI still submits a fixed request ID/payload to a fixed localhost address.
-The scheduler does not dispatch or execute submitted tasks yet. NAM-02 tests cover
+NAM-03 dispatches submitted tasks; worker execution remains BIEU-02 work. NAM-02 tests cover
 atomic repository creation, mapping, and real loopback gRPC submission/query/error
 behavior, including concurrent duplicate submissions.
 
-### Scheduler -> Worker smoke test
+### NAM-03 scheduler dispatcher and assignment pipeline
+
+`SchedulerServer` starts one `TaskDispatcher` using the same repository and registry
+as the client/registration services, and stops it during shutdown. One scheduled
+thread runs cycles with a fixed delay, without busy-waiting. Configuration:
+
+| Environment variable | Default | Meaning |
+|---|---|---|
+| `DISPATCH_INTERVAL_MS` | `250` | Positive delay after each completed cycle |
+| `ASSIGNMENT_TIMEOUT_MS` | `2000` | Positive deadline for each assignment RPC |
+
+Each cycle takes an immutable snapshot of `PENDING` tasks ordered by creation time,
+then task ID. There is no separate pending queue. The dispatcher rotates through
+`listHealthyWorkers()` in stable worker-ID order and retains its cursor between
+cycles. With no registered healthy workers, tasks stay `PENDING`. This policy does
+not track worker capacity or prove ongoing liveness; BIEU-03 owns health transitions.
+
+For each selected task, `claimPendingTask` atomically rechecks current eligibility,
+sets the worker, increments the stored attempt (`0 -> 1` for first assignment), and
+stores `ASSIGNED`. Concurrent claims cannot assign the same task/attempt twice.
+Snapshots already claimed elsewhere are skipped. Each cycle tries each selected
+task at most once, so a requeued task waits until a later cycle.
+
+`GrpcTaskAssignmentClient` maps the assigned record through `TaskProtoMapper` and
+calls the existing `AssignTask` at the worker's advertised host/port. Each RPC has
+a finite deadline and a dedicated channel that is shut down in `finally`; there is
+no unbounded channel cache. The scheduler shaded JAR merges gRPC service-provider
+metadata for packaged outbound RPCs. Shutdown interrupts in-flight delivery, stops
+the scheduler thread, and closes channels.
+
+`accepted=true` leaves the task `ASSIGNED`. Rejection, transport errors, and deadlines
+requeue an unchanged assignment to `PENDING`, clearing its worker and retaining the
+consumed attempt. A later claim increments again. Conditional failure compensation
+cannot overwrite a newer assignment, `RUNNING`, or terminal state. This check is
+specific to assignment delivery, not NAM-04 worker-result acceptance semantics.
+
+Transport failure is ambiguous: the worker may have received the task even when
+its ACK is lost. Requeue/reassignment can cause duplicate physical execution;
+the design supports at-least-once execution, not exactly-once. Result reporting and
+execution remain BIEU-02 work, stale/duplicate-result validation and retry limits
+remain NAM-04 work, and failed-worker detection/recovery remain BIEU-03/BIEU-04 work.
+Leader authorization, replication, and majority commit remain unimplemented.
+
+Tests cover claims/concurrency, round-robin selection, failure compensation,
+lifecycle/delay, real gRPC acceptance/rejection/errors/deadlines, channel cleanup,
+and registration -> client submission -> dispatcher -> worker assignment.
+
+### Scheduler -> Worker manual smoke client
 
 Relevant files:
 
@@ -118,6 +182,8 @@ Scheduler nodes elect a leader with a Raft-inspired quorum election over the `Re
 The leader sends `SendHeartbeat` to every peer immediately after winning and then every `HEARTBEAT_INTERVAL_MS` (default 500 ms). Followers that accept a heartbeat restart their election timer, so leadership stays stable while the leader is healthy. When the leader stops (crash or network cut), a follower times out (leader suspected), and the majority elects a new leader in a higher term. A returning old leader steps down on the first higher-term message.
 
 Tests cover each rule plus in-process three-node runs: stable leadership, killing the leader (repeated), a reconnecting old leader, an isolated node, and a cluster without a majority; each run checks at most one leader per term. The "log at least as up-to-date" voting rule is deferred to HUY-04 (no log exists yet). A leader cut off from the majority keeps its role until it sees a higher term (no quorum-loss step-down).
+
+Interaction with NAM-03: the `TaskDispatcher` currently starts on every scheduler node, independent of the election, and each node has its own in-memory repository. Restricting dispatch to the current leader is part of leader authorization and is not implemented yet. Workers register with `scheduler-1` (`SCHEDULER_HOST`), which may not be the leader.
 
 ### Scheduler configuration (HUY-01)
 
@@ -152,13 +218,11 @@ Read in this order:
 
 ## Not implemented yet
 
-- pending-task queue/selection and dispatch;
-- worker registration;
 - worker execution engine;
 - worker result reporting;
 - worker heartbeat;
 - worker failure detection;
-- task requeue/reassignment;
+- failed-worker recovery/reassignment (assignment-delivery requeue is implemented);
 - retry limit;
 - stale result rejection;
 - scheduler-state replication;

@@ -2,6 +2,8 @@ package vn.edu.hcmut.distsys.scheduler.task;
 
 import java.time.Clock;
 import java.util.HashMap;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
@@ -92,6 +94,43 @@ public final class InMemoryTaskRepository {
 
     public synchronized TaskRecord assign(String taskId, String workerId, int attempt) {
         return update(taskId, task -> task.assign(workerId, attempt, clock.instant()));
+    }
+
+    /** An immutable, deterministic selection snapshot; eligibility is checked again when claiming. */
+    public synchronized List<TaskRecord> listPendingTasks() {
+        return tasks.values().stream().filter(task -> task.state() == TaskState.PENDING)
+                .sorted(Comparator.comparing(TaskRecord::createdAt).thenComparing(TaskRecord::taskId))
+                .toList();
+    }
+
+    /**
+     * Atomically checks current eligibility, increments the stored attempt, and assigns
+     * ownership. A stale selection snapshot cannot claim a task already taken by another
+     * dispatcher. No network operations execute under this monitor.
+     */
+    public synchronized Optional<TaskRecord> claimPendingTask(String taskId, String workerId) {
+        TaskRecord current = tasks.get(Objects.requireNonNull(taskId, "taskId"));
+        if (current == null || current.state() != TaskState.PENDING) {
+            return Optional.empty();
+        }
+        TaskRecord assigned = current.assign(workerId, Math.incrementExact(current.attempt()), clock.instant());
+        tasks.put(taskId, assigned);
+        return Optional.of(assigned);
+    }
+
+    /**
+     * Compensates only the unchanged ASSIGNED snapshot whose delivery failed. An old
+     * RPC failure must not requeue a newer assignment or a task that has progressed.
+     * The consumed attempt is retained by the existing domain requeue transition.
+     */
+    public synchronized boolean requeueAfterDeliveryFailure(TaskRecord assignment) {
+        Objects.requireNonNull(assignment, "assignment");
+        TaskRecord current = tasks.get(assignment.taskId());
+        if (assignment.state() != TaskState.ASSIGNED || !assignment.equals(current)) {
+            return false;
+        }
+        tasks.put(current.taskId(), current.transitionTo(TaskState.PENDING, clock.instant()));
+        return true;
     }
 
     public synchronized TaskRecord transition(String taskId, TaskState next) {

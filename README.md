@@ -52,12 +52,13 @@ The repository currently provides:
 - Protobuf/gRPC code generation;
 - repository-backed Client -> Scheduler `SubmitTask`/`GetTaskStatus` with atomic client-request idempotency;
 - worker registration, bounded task execution, result reporting, and heartbeat liveness;
+- registered-worker round-robin dispatch with bounded `AssignTask` RPCs and delivery-failure requeue;
 - executable shaded JARs;
 - Docker Compose baseline with one scheduler and three workers;
 - GitHub Actions CI for Java 21 Maven verification;
 - PR template and contribution workflow.
 
-Automatic dispatch, task recovery, scheduler election, and replication remain
+Task recovery, scheduler election, and replication remain
 unfinished. See `docs/CURRENT_STATUS.md` for implemented behavior and limitations.
 
 ## Quick build

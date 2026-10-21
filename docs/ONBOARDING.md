@@ -144,6 +144,7 @@ Workers now register with the scheduler on startup. For advertised addresses,
 registration retry settings, and the NAM-03 registry interface, see
 [BIEU-01 worker registration](BIEU-01.md). Execution and heartbeat behavior are
 documented in [BIEU-02](BIEU-02.md) and [BIEU-03](BIEU-03.md).
+NAM-03 automatically dispatches submitted tasks to registered healthy workers.
 
 For module-by-module Maven execution, first install local project artifacts:
 
@@ -180,7 +181,14 @@ leaderId=
 The CLI still uses a fixed request ID/payload and localhost address. Submission is
 repository-backed: repeating the CLI request against the same scheduler process
 returns the same task ID. `leaderId` is empty until leader-aware behavior is added
-in NAM-05. Tasks remain `PENDING` until dispatch/execution features are integrated.
+in NAM-05. With no registered workers, tasks remain `PENDING`. Once a worker
+registers, the dispatcher assigns pending tasks and the worker logs task ID, payload,
+and attempt. Workers report `RUNNING` and terminal results through BIEU-02. Repeating the CLI then returns the existing task's current status.
+
+The scheduler accepts positive `DISPATCH_INTERVAL_MS` (default `250`) and
+`ASSIGNMENT_TIMEOUT_MS` (default `2000`) environment values. Delivery failure requeues
+for a later cycle and may cause duplicate execution if the original delivery was
+received but its ACK was lost. See [NAM-03 details](CURRENT_STATUS.md#nam-03-scheduler-dispatcher-and-assignment-pipeline).
 
 ### Scheduler -> Worker
 

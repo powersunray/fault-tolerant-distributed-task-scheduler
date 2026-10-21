@@ -7,8 +7,9 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import vn.edu.hcmut.distsys.proto.ClientSchedulerServiceGrpc;
 import vn.edu.hcmut.distsys.proto.SubmitTaskRequest;
-import vn.edu.hcmut.distsys.proto.TaskStatus;
 import vn.edu.hcmut.distsys.scheduler.ClientSchedulerServiceImpl;
+import vn.edu.hcmut.distsys.scheduler.TaskDispatcher;
+import vn.edu.hcmut.distsys.scheduler.task.TaskState;
 import vn.edu.hcmut.distsys.scheduler.WorkerSchedulerServiceImpl;
 import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
 import vn.edu.hcmut.distsys.scheduler.worker.*;
@@ -37,7 +38,9 @@ class WorkerLivenessProcessIT {
                 .addService(new ClientSchedulerServiceImpl(tasks)).build().start();
         var channel = ManagedChannelBuilder.forAddress("localhost", server.getPort()).usePlaintext().build();
         var processes = new ArrayList<Process>();
-        try (var monitor = new WorkerLivenessMonitor(registry, config)) {
+        try (var monitor = new WorkerLivenessMonitor(registry, config);
+             var dispatcher = new TaskDispatcher(tasks, registry, 25, 2000)) {
+            dispatcher.start();
             processes.add(start("worker-a", server.getPort()));
             processes.add(start("worker-b", server.getPort()));
             await(() -> registry.listHealthyWorkers().size() == 2);
@@ -49,7 +52,11 @@ class WorkerLivenessProcessIT {
             assertTrue(processes.get(1).isAlive());
             var response = ClientSchedulerServiceGrpc.newBlockingStub(channel).withDeadlineAfter(3, TimeUnit.SECONDS)
                     .submitTask(SubmitTaskRequest.newBuilder().setClientRequestId("still-alive").setPayload("FIBONACCI 10").build());
-            assertEquals(TaskStatus.PENDING, response.getStatus());
+            await(() -> tasks.findByTaskId(response.getTaskId()).orElseThrow().state() == TaskState.COMPLETED);
+            var completed = tasks.findByTaskId(response.getTaskId()).orElseThrow();
+            assertEquals("worker-b", completed.assignedWorkerId());
+            assertEquals("55", completed.result());
+            assertEquals(1, completed.attempt());
             processes.add(start("worker-a", server.getPort()));
             await(() -> registry.listHealthyWorkers().size() == 2);
             assertEquals(2, registry.listWorkers().size());

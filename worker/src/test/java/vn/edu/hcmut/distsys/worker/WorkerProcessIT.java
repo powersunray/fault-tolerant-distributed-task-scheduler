@@ -4,11 +4,13 @@ import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.Server;
 import io.grpc.ServerBuilder;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import vn.edu.hcmut.distsys.proto.*;
 import vn.edu.hcmut.distsys.scheduler.ClientSchedulerServiceImpl;
+import vn.edu.hcmut.distsys.scheduler.TaskDispatcher;
 import vn.edu.hcmut.distsys.scheduler.WorkerSchedulerServiceImpl;
 import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
 import vn.edu.hcmut.distsys.scheduler.task.TaskState;
@@ -29,8 +31,9 @@ import static org.junit.jupiter.api.Assertions.*;
 class WorkerProcessIT {
     @TempDir Path temporary;
 
-    @Test
-    void packagedWorkerRegistersExecutesAndReportsQueryableResults() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void packagedWorkerRegistersExecutesAndReportsQueryableResults(boolean automaticDispatch) throws Exception {
         var registry = new WorkerRegistry(new WorkerLivenessConfig(1500, 2500, 100), Clock.systemUTC(), System::nanoTime);
         var tasks = new InMemoryTaskRepository();
         Server scheduler = ServerBuilder.forPort(0)
@@ -50,20 +53,27 @@ class WorkerProcessIT {
         Process worker = builder.start();
         ManagedChannel workerChannel = ManagedChannelBuilder.forAddress("localhost", workerPort).usePlaintext().build();
         ManagedChannel schedulerChannel = ManagedChannelBuilder.forAddress("localhost", scheduler.getPort()).usePlaintext().build();
-        try {
+        try (var dispatcher = new TaskDispatcher(tasks, registry, 25, 2000)) {
+            if (automaticDispatch) dispatcher.start();
             await(() -> registry.findById("process-worker").isPresent(), worker, log);
             var assignments = SchedulerWorkerServiceGrpc.newBlockingStub(workerChannel);
             var client = ClientSchedulerServiceGrpc.newBlockingStub(schedulerChannel);
             String[][] cases = {{"FIBONACCI 10", "55"}, {"PRIME_COUNT 1 100", "25"},
                     {"SLEEP 4000", "Slept 4000 ms"}, {"FIBONACCI 93", "Argument must be between 0 and 92"}};
             for (int index = 0; index < cases.length; index++) {
-                String id = "task-" + index;
-                tasks.create(id, "request-" + index, cases[index][0]);
-                tasks.assign(id, "process-worker", 1);
-                var task = Task.newBuilder().setTaskId(id).setPayload(cases[index][0]).setAttempt(1)
-                        .setAssignedWorkerId("process-worker").setStatus(TaskStatus.ASSIGNED).build();
-                assertTrue(assignments.withDeadlineAfter(3, TimeUnit.SECONDS)
-                        .assignTask(TaskAssignmentRequest.newBuilder().setTask(task).build()).getAccepted());
+                String id;
+                if (automaticDispatch) {
+                    id = client.withDeadlineAfter(3, TimeUnit.SECONDS).submitTask(SubmitTaskRequest.newBuilder()
+                            .setClientRequestId("request-" + index).setPayload(cases[index][0]).build()).getTaskId();
+                } else {
+                    id = "task-" + index;
+                    tasks.create(id, "request-" + index, cases[index][0]);
+                    tasks.assign(id, "process-worker", 1);
+                    var task = Task.newBuilder().setTaskId(id).setPayload(cases[index][0]).setAttempt(1)
+                            .setAssignedWorkerId("process-worker").setStatus(TaskStatus.ASSIGNED).build();
+                    assertTrue(assignments.withDeadlineAfter(3, TimeUnit.SECONDS)
+                            .assignTask(TaskAssignmentRequest.newBuilder().setTask(task).build()).getAccepted());
+                }
                 if (cases[index][0].startsWith("SLEEP")) {
                     await(() -> tasks.findByTaskId(id).orElseThrow().state() == TaskState.RUNNING, worker, log);
                     assertEquals(TaskStatus.RUNNING, client.getTaskStatus(GetTaskStatusRequest.newBuilder()

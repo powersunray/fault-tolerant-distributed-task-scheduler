@@ -23,6 +23,7 @@ import vn.edu.hcmut.distsys.proto.TaskAssignmentResponse;
 import vn.edu.hcmut.distsys.proto.TaskStatus;
 import vn.edu.hcmut.distsys.proto.WorkerRegistrationRequest;
 import vn.edu.hcmut.distsys.proto.WorkerSchedulerServiceGrpc;
+import vn.edu.hcmut.distsys.scheduler.coordination.CoordinationState;
 import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
 import vn.edu.hcmut.distsys.scheduler.task.TaskState;
 import vn.edu.hcmut.distsys.scheduler.worker.WorkerRegistry;
@@ -149,7 +150,7 @@ class TaskDispatcherGrpcTest {
     @Test
     void workerRegistrationAndClientSubmissionFeedTheSharedDispatcher() throws Exception {
         Server scheduler = ServerBuilder.forPort(0)
-                .addService(new ClientSchedulerServiceImpl(repository))
+                .addService(new ClientSchedulerServiceImpl(repository, new CoordinationState("node-1")))
                 .addService(new WorkerSchedulerServiceImpl(registry)).build().start();
         ManagedChannel channel = ManagedChannelBuilder.forAddress("localhost", scheduler.getPort()).usePlaintext().build();
         try (var dispatcher = dispatcher(3000)) {

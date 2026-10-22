@@ -53,7 +53,7 @@ The repository currently provides:
 - repository-backed Client -> Scheduler `SubmitTask`/`GetTaskStatus` with atomic client-request idempotency;
 - registered-worker round-robin dispatch with bounded `AssignTask` RPCs and delivery-failure requeue;
 - executable shaded JARs;
-- Docker Compose baseline with one scheduler and three workers;
+- Docker Compose with three scheduler nodes and three workers;
 - GitHub Actions CI for Java 21 Maven verification;
 - PR template and contribution workflow.
 

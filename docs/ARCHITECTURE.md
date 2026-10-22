@@ -35,9 +35,9 @@ Workers do not participate in leader election. They register with the current le
 
 ## Current Docker baseline
 
-As of the setup baseline, `docker-compose.yml` starts:
+`docker-compose.yml` starts:
 
-- one scheduler container on port 50051;
+- three scheduler containers (`scheduler-1`..`scheduler-3`, node IDs `node-1`..`node-3`) on host ports 50051-50053, each configured through `NODE_ID`, `PORT`, and `PEER_LIST` (see `docs/TECHNICAL_SPEC.md` section 9.6);
 - worker-1 on port 50061;
 - worker-2 on port 50062;
 - worker-3 on port 50063.
@@ -56,7 +56,7 @@ Current NAM-02 behavior:
 - a matching duplicate returns the existing task's current ID/state;
 - conflicting payloads under the same key return `INVALID_ARGUMENT`;
 - `GetTaskStatus` queries the current repository state and returns `NOT_FOUND` for unknown IDs;
-- `leader_id` stays unset until leader-aware behavior is implemented in NAM-05.
+- `leader_id` is the leader this node currently knows from the election (HUY-02); it is empty while an election is in progress. Rejecting or redirecting requests sent to a follower is NAM-05.
 
 The server injects one shared in-memory repository into the service. These are
 process-local operations; replication, majority commit, and leader

@@ -119,6 +119,8 @@ Current expected services:
 
 ```text
 scheduler-1 -> localhost:50051
+scheduler-2 -> localhost:50052
+scheduler-3 -> localhost:50053
 worker-1    -> localhost:50061
 worker-2    -> localhost:50062
 worker-3    -> localhost:50063
@@ -157,9 +159,12 @@ Terminal A:
 
 ```bash
 cd scheduler-node
+NODE_ID=node-1 PEER_LIST=node-2@localhost:50052,node-3@localhost:50053 \
 mvn org.codehaus.mojo:exec-maven-plugin:3.5.0:java \
   -Dexec.mainClass=vn.edu.hcmut.distsys.scheduler.SchedulerServer
 ```
+
+The scheduler requires `NODE_ID` and `PEER_LIST`; without them it exits with an `Invalid configuration` message. `PORT` defaults to `50051`. See `docs/TECHNICAL_SPEC.md` section 9.6 for all variables.
 
 Terminal B from repository root:
 
@@ -176,6 +181,8 @@ Task submitted successfully
 status=PENDING
 leaderId=
 ```
+
+`leaderId` is empty here because a single scheduler cannot win a majority of the three-node cluster, so no leader is known. With all three schedulers running (for example via Docker Compose), it shows the current leader.
 
 The CLI still uses a fixed request ID/payload and localhost address. Submission is
 repository-backed: repeating the CLI request against the same scheduler process

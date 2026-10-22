@@ -268,7 +268,7 @@ This separation matches the actual Maven modules `scheduler-node` and `worker` a
 
 A scheduler follower may later become candidate and then leader. Workers remain execution processes and never become scheduler leaders.
 
-The current Docker baseline starts one scheduler and three workers only; it is intentionally an infrastructure baseline. It will be expanded to three scheduler containers during the leader-election phase.
+The Docker Compose setup starts three scheduler containers and three workers. Each scheduler receives its node ID, port, and peer list through environment variables (section 9.6); election and replication between them are implemented in later tasks.
 
 ---
 
@@ -415,6 +415,10 @@ lastLogIndex
 lastLogTerm
 ```
 
+Implementation (`CoordinationState` in `scheduler-node`): `role`, `currentTerm`, `votedFor`, and `leaderId` are guarded by a single lock and change only through atomic transition methods (`becomeCandidate`, `observeTerm`, `acceptLeader`, `becomeLeader`). Readers that need several fields together take a `CoordinationSnapshot` under the same lock. No RPC is made while the lock is held.
+
+Known limitation — persistence: `currentTerm` and `votedFor` are kept in memory only. Raft requires both to be written to stable storage before a node replies to any RPC. Without that, a node that votes, crashes, and restarts within the same term can vote again for a different candidate, so two candidates could each collect a majority and two leaders could exist in one term. In this project, a restarted node starts at term 0 and adopts the current term from the first message it receives; the double-vote window only exists if the restart happens before that term ends. This limitation is accepted for the mini-project scope and is listed in the report.
+
 ### 9.3 Election behavior
 
 1. Every node starts as `FOLLOWER`.
@@ -430,6 +434,15 @@ lastLogTerm
 7. Any node receiving a message with a higher term updates its term and becomes follower.
 8. A candidate that fails to get a majority waits for another randomized timeout and retries.
 
+Implementation (`ElectionManager`, HUY-02): steps 1, 3, 4, 5, 7 and 8 are implemented; steps 2 and 6 (leader heartbeat) come with HUY-03. Details:
+
+- the election timer is re-armed with a new random delay in `[ELECTION_TIMEOUT_MIN_MS, ELECTION_TIMEOUT_MAX_MS]` whenever an election starts and whenever the node grants a vote; a timeout on a leader is ignored;
+- votes for one election are collected as a set of voter IDs, so a repeated response is counted once; majority = `(cluster size / 2) + 1` with cluster size = peers + 1;
+- `RequestVote` RPCs carry a deadline of `ELECTION_TIMEOUT_MIN_MS / 2`; an unanswered request counts as no vote (suspected unreachable);
+- leadership is taken only if the node is still candidate in the election's term (`becomeLeader(term)`), so votes arriving after a newer term was seen are ignored.
+
+Until heartbeats exist, followers keep timing out, so leadership moves to a new term roughly every election timeout. Election safety (at most one leader per term) does not depend on heartbeats and is covered by repeated three-node tests.
+
 ### 9.4 Voting rule
 
 A vote is granted only if:
@@ -437,6 +450,8 @@ A vote is granted only if:
 - candidate term is not older than receiver term;
 - receiver has not already voted for another node in that term;
 - candidate's replicated log is at least as up-to-date as the receiver's log.
+
+Implementation note: the first two conditions are implemented in `CoordinationState.handleVoteRequest`. The log condition is deferred to the replicated log (HUY-04): until then every node's log is empty, so it always holds. Implementing it requires adding `last_log_index` and `last_log_term` to `VoteRequest` in `scheduler.proto` (new field numbers, coordinated with the team).
 
 ### 9.5 Default timing configuration
 
@@ -451,6 +466,47 @@ workerFailureTimeout  = 3000 ms
 All values must be configurable through environment variables or application configuration.
 
 These are engineering defaults, not theoretical guarantees.
+
+### 9.6 Scheduler node configuration
+
+Each scheduler node reads its configuration from environment variables at startup (`SchedulerConfig.parse` in `scheduler-node`). Invalid configuration stops the process before it serves any RPC (fail fast) with a `ConfigException` naming the offending variable.
+
+| Variable | Required | Default | Format / allowed values |
+|---|---|---|---|
+| `NODE_ID` | yes | — | non-blank string, unique in the cluster |
+| `PORT` | no | `50051` | integer 1–65535 |
+| `PEER_LIST` | yes | — | comma-separated `id@host:port` entries for every *other* scheduler node |
+| `HEARTBEAT_INTERVAL_MS` | no | `500` | positive integer |
+| `ELECTION_TIMEOUT_MIN_MS` | no | `1500` | positive integer |
+| `ELECTION_TIMEOUT_MAX_MS` | no | `3000` | positive integer |
+
+Example for `node-1` in a 3-node cluster:
+
+```text
+NODE_ID=node-1
+PORT=50051
+PEER_LIST=node-2@scheduler-2:50051,node-3@scheduler-3:50051
+```
+
+Validation rules:
+
+- a blank value (empty or whitespace only) is treated as missing: required variables fail, optional variables fall back to their default;
+- numeric values are trimmed and must parse as integers within the allowed range;
+- `PEER_LIST` entries are trimmed; an empty entry (for example a trailing comma), a missing `@` or `:`, a blank id/host/port, or an extra separator is rejected;
+- a peer port follows the same 1–65535 rule as `PORT`;
+- `PEER_LIST` must not contain this node's own `NODE_ID`, and peer IDs must be unique;
+- `ELECTION_TIMEOUT_MIN_MS < ELECTION_TIMEOUT_MAX_MS`;
+- `HEARTBEAT_INTERVAL_MS < ELECTION_TIMEOUT_MIN_MS`.
+
+The last four rules are enforced in the `SchedulerConfig` record constructor, so they hold for every instance, not only for configurations parsed from the environment.
+
+Rationale:
+
+- **Self or duplicate peers break quorum.** The cluster size, and therefore the majority, is derived from `PEER_LIST`. A node listed in its own peer list counts itself twice, so the cluster looks larger than it is and the majority becomes unreachable after a single failure. A duplicate peer ID lets one node's vote be counted twice, which can produce a false majority and two leaders in one term. Votes are additionally counted as a set of voter IDs, so a duplicate response can never count twice.
+- **`MIN < MAX`.** Each election round picks a new random timeout in `[MIN, MAX]`. Randomization makes it unlikely that two nodes time out together, so split votes do not repeat round after round. `MIN == MAX` would remove the randomness.
+- **Heartbeat shorter than `MIN`.** A follower that waits less than one heartbeat interval times out between heartbeats from a healthy leader and starts unnecessary elections, raising the term on every round.
+- **Single values only need to be positive.** 1500–3000 ms is the *default* window, not a limit. Fast test configurations (for example 150–300 ms), slow environments, and slowed-down demos are all legitimate. The safety-relevant rules are relations between values, which are checked above.
+- **No enforced safety margin.** Only the strict inequalities are enforced. A configuration such as heartbeat 1499 ms with `MIN` 1500 ms is accepted, even though one slightly late heartbeat would then trigger an election. Choosing a comfortable margin (typically `MIN` of several heartbeats) is left to the operator; the defaults use a 3x margin.
 
 ---
 

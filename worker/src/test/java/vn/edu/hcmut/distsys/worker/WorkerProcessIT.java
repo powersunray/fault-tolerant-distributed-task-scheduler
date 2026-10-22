@@ -38,7 +38,7 @@ class WorkerProcessIT {
         var tasks = new InMemoryTaskRepository();
         Server scheduler = ServerBuilder.forPort(0)
                 .addService(new WorkerSchedulerServiceImpl(registry, tasks))
-                .addService(new ClientSchedulerServiceImpl(tasks)).build().start();
+                .addService(new ClientSchedulerServiceImpl(tasks, new vn.edu.hcmut.distsys.scheduler.coordination.CoordinationState("test-node"))).build().start();
         int workerPort;
         try (var socket = new ServerSocket(0)) { workerPort = socket.getLocalPort(); }
         Path log = temporary.resolve("worker.log");

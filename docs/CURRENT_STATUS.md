@@ -2,7 +2,7 @@
 
 **Baseline:** repository setup and RPC smoke-test infrastructure complete.
 
-**Status:** NAM-01/02/03 and BIEU-01/02/03 implemented: task state, client RPCs, dispatch, worker registration, execution, results, and liveness.
+**Status:** NAM-01/02/03, BIEU-01/02/03, and HUY-01/02 implemented: task state, client RPCs, dispatch, worker registration, execution, results, liveness, scheduler configuration, and quorum leader election.
 
 ## What already works
 
@@ -120,9 +120,10 @@ maps every domain state and the fields supported by the existing proto `Task`.
 Since BIEU-02, terminal output/failure text is exposed through additive `Task.result`
 field 6. Timestamps and client request IDs remain internal.
 
-`leader_id` is left unset (the proto3 empty string default); no elected leader is
-claimed. Leader authorization, hints, and client retry/redirection remain deferred
-to HUY-03/NAM-05. Idempotency is process-local and lasts only for the lifetime of
+`leader_id` is the leader this node currently knows from the HUY-02 election, or
+empty (the proto3 default) while an election is in progress. Any node still accepts
+submissions; leader authorization, hints, and client retry/redirection remain
+deferred to NAM-05. Idempotency is process-local and lasts only for the lifetime of
 the in-memory repository; replication, persistence, and majority commit are absent.
 
 The client CLI still submits a fixed request ID/payload to a fixed localhost address.
@@ -195,16 +196,36 @@ The worker now executes valid scheduler-owned assignments and reports results.
 The old fixed-ID smoke client does not create a scheduler repository assignment;
 use the BIEU-02 integration test for the complete execution path.
 
+### Scheduler coordination state (HUY-01)
+
+`scheduler-node` has a `coordination` package with `CoordinationState`: role (`FOLLOWER`/`CANDIDATE`/`LEADER`), `currentTerm`, `votedFor`, and `leaderId`, guarded by one lock and changed only through atomic transitions. Unit tests cover every transition, the late-vote case, and a multi-threaded stress test of the invariants. Term and vote are not persisted across restarts (known limitation, `docs/TECHNICAL_SPEC.md` section 9.2).
+
+### Leader election (HUY-02)
+
+Scheduler nodes elect a leader with a Raft-inspired quorum election over the `RequestVote` RPC (`ElectionManager`, `SchedulerCoordinationServiceImpl`): randomized election timeout, term increment and self-vote, one vote per term, majority of the 3-node cluster. A node answers `SubmitTask` with the leader it currently knows (empty during an election).
+
+Leader heartbeats are not implemented yet (HUY-03), so followers keep timing out and leadership moves to a new term every 1.5–3 s by default. Each term still has at most one leader; this is tested by repeated in-process three-node runs, including an isolated node and a cluster without a majority. The "log at least as up-to-date" voting rule is deferred to HUY-04 (no log exists yet).
+
+Interaction with NAM-03: the `TaskDispatcher` currently starts on every scheduler node, independent of the election, and each node has its own in-memory repository. Restricting dispatch to the current leader is part of leader authorization and is not implemented yet. Workers register with `scheduler-1` (`SCHEDULER_HOST`), which may not be the leader.
+
+### Scheduler configuration (HUY-01)
+
+`scheduler-node` has a `config` package that parses and validates node configuration from environment variables (`NODE_ID`, `PORT`, `PEER_LIST`, heartbeat and election timeouts). See `docs/TECHNICAL_SPEC.md` section 9.6 for variables, defaults, and validation rules. Unit tests cover parsing, defaults, and every validation rule (`mvn -pl scheduler-node test`).
+
+`SchedulerServer` reads this configuration at startup, listens on the configured `PORT`, and logs the resolved configuration. Invalid configuration prints one `[Scheduler] Invalid configuration: ...` line to stderr and exits with code 1.
+
 ### Docker baseline
 
 `docker-compose.yml` currently starts:
 
-- `scheduler-1:50051`
+- `scheduler-1` (`NODE_ID=node-1`), host port `50051`
+- `scheduler-2` (`NODE_ID=node-2`), host port `50052`
+- `scheduler-3` (`NODE_ID=node-3`), host port `50053`
 - `worker-1:50061`
 - `worker-2:50062`
 - `worker-3:50063`
 
-All four containers start and shut down cleanly.
+Each scheduler container listens on `50051` internally and receives its `NODE_ID`, `PORT`, and `PEER_LIST` through `environment:`. The three schedulers elect a leader among themselves over `RequestVote` (see "Leader election" above); they do not yet exchange heartbeats or replicate state.
 
 ## Important files to read before coding
 
@@ -222,17 +243,19 @@ Read in this order:
 
 - failed-worker recovery/reassignment (assignment-delivery requeue is implemented);
 - retry limit;
+<<<<<<< HEAD
 - full retry/attempt policy and recovery integration (basic result guards are implemented);
 - multiple scheduler processes;
 - scheduler role/term state;
+=======
+- stale result rejection;
+>>>>>>> origin/develop
 - leader heartbeat;
-- RequestVote election;
-- quorum election;
 - scheduler-state replication;
 - majority commit;
 - follower catch-up;
 - leader-aware client behavior and redirect/hint when contacting a follower (NAM-05);
-- multi-process failure tests (NAM-01 unit and NAM-02 loopback gRPC tests are implemented);
+- multi-process failure tests (unit and loopback gRPC tests exist in `scheduler-node`);
 - experiment scripts and final demo automation.
 
 ## Known temporary hard-coding
@@ -241,7 +264,6 @@ These are intentional smoke-test shortcuts and should disappear during implement
 
 - client connects to `localhost:50051`;
 - worker smoke client connects to `localhost:50061`;
-- scheduler server uses port `50051`;
 - client request ID and payload are fixed;
 - worker smoke task is fixed;
 

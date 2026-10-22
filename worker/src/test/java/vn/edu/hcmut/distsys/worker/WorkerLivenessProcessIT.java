@@ -35,7 +35,7 @@ class WorkerLivenessProcessIT {
         var registry = new WorkerRegistry(config, Clock.systemUTC(), System::nanoTime);
         var tasks = new InMemoryTaskRepository();
         var server = ServerBuilder.forPort(0).addService(new WorkerSchedulerServiceImpl(registry, tasks))
-                .addService(new ClientSchedulerServiceImpl(tasks)).build().start();
+                .addService(new ClientSchedulerServiceImpl(tasks, new vn.edu.hcmut.distsys.scheduler.coordination.CoordinationState("test-node"))).build().start();
         var channel = ManagedChannelBuilder.forAddress("localhost", server.getPort()).usePlaintext().build();
         var processes = new ArrayList<Process>();
         try (var monitor = new WorkerLivenessMonitor(registry, config);

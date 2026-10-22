@@ -54,7 +54,7 @@ The repository currently provides:
 - worker registration, bounded task execution, result reporting, and heartbeat liveness;
 - registered-worker round-robin dispatch with bounded `AssignTask` RPCs and delivery-failure requeue;
 - executable shaded JARs;
-- Docker Compose baseline with one scheduler and three workers;
+- Docker Compose with three scheduler nodes and three workers;
 - GitHub Actions CI for Java 21 Maven verification;
 - PR template and contribution workflow.
 

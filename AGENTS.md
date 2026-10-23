@@ -91,9 +91,9 @@ At the setup baseline:
 
 - Client -> Scheduler `SubmitTask` is only a smoke test;
 - Scheduler -> Worker `AssignTask` is only a smoke test;
-- scheduler leader ID is still hard-coded in the smoke-test implementation;
+- each scheduler reports its own `NODE_ID` as leader ID (placeholder until election);
 - worker task execution, registration, heartbeat, result reporting, election, replication, and recovery are not yet fully implemented;
-- current Docker Compose starts one scheduler and three workers; it will be expanded to three scheduler nodes during coordination work.
+- Docker Compose starts three scheduler nodes (configured via `NODE_ID`, `PORT`, `PEER_LIST`) and three workers; the schedulers do not yet coordinate with each other.
 
 Do not mistake smoke-test behavior for completed functionality.
 

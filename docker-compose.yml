@@ -1,12 +1,46 @@
 services:
 
+  # Scheduler cluster: 3 nodes for quorum election and replication.
+  # Each container listens on 50051 internally; host ports 50051-50053 expose
+  # them for clients running outside Docker. Peers reach each other by service
+  # name. Timing variables are omitted, so the defaults apply (see
+  # docs/TECHNICAL_SPEC.md section 9.6).
+
   scheduler-1:
     build:
       context: .
       dockerfile: scheduler-node/Dockerfile
     container_name: scheduler-1
+    environment:
+      NODE_ID: node-1
+      PORT: "50051"
+      PEER_LIST: node-2@scheduler-2:50051,node-3@scheduler-3:50051
     ports:
       - "50051:50051"
+
+  scheduler-2:
+    build:
+      context: .
+      dockerfile: scheduler-node/Dockerfile
+    container_name: scheduler-2
+    environment:
+      NODE_ID: node-2
+      PORT: "50051"
+      PEER_LIST: node-1@scheduler-1:50051,node-3@scheduler-3:50051
+    ports:
+      - "50052:50051"
+
+  scheduler-3:
+    build:
+      context: .
+      dockerfile: scheduler-node/Dockerfile
+    container_name: scheduler-3
+    environment:
+      NODE_ID: node-3
+      PORT: "50051"
+      PEER_LIST: node-1@scheduler-1:50051,node-2@scheduler-2:50051
+    ports:
+      - "50053:50051"
 
   worker-1:
     build:

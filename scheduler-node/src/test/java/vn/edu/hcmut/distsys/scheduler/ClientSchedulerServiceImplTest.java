@@ -17,6 +17,7 @@ import vn.edu.hcmut.distsys.proto.GetTaskStatusRequest;
 import vn.edu.hcmut.distsys.proto.SubmitTaskRequest;
 import vn.edu.hcmut.distsys.proto.SubmitTaskResponse;
 import vn.edu.hcmut.distsys.proto.TaskStatus;
+import vn.edu.hcmut.distsys.scheduler.coordination.CoordinationState;
 import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
 import vn.edu.hcmut.distsys.scheduler.task.TaskState;
 
@@ -35,13 +36,15 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(20)
 class ClientSchedulerServiceImplTest {
     private final InMemoryTaskRepository repository = new InMemoryTaskRepository();
+    private final CoordinationState coordination = new CoordinationState("node-1");
     private Server server;
     private ManagedChannel channel;
     private ClientSchedulerServiceGrpc.ClientSchedulerServiceBlockingStub stub;
 
     @BeforeEach
     void startServer() throws Exception {
-        server = ServerBuilder.forPort(0).addService(new ClientSchedulerServiceImpl(repository)).build().start();
+        server = ServerBuilder.forPort(0)
+                .addService(new ClientSchedulerServiceImpl(repository, coordination)).build().start();
         channel = ManagedChannelBuilder.forAddress("localhost", server.getPort()).usePlaintext().build();
         stub = ClientSchedulerServiceGrpc.newBlockingStub(channel);
     }
@@ -73,6 +76,13 @@ class ClientSchedulerServiceImplTest {
         assertEquals(" opaque \n", task.payload());
         assertEquals(TaskState.PENDING, task.state());
         assertSame(task, repository.findByClientRequestId("request").orElseThrow());
+    }
+
+    @Test
+    void submissionReportsLeaderKnownToThisNode() {
+        coordination.acceptLeader(3, "node-2");
+
+        assertEquals("node-2", submit("request", "payload").getLeaderId());
     }
 
     @Test

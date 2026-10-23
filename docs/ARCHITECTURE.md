@@ -35,9 +35,9 @@ Workers do not participate in leader election. They register with the current le
 
 ## Current Docker baseline
 
-As of the setup baseline, `docker-compose.yml` starts:
+`docker-compose.yml` starts:
 
-- one scheduler container on port 50051;
+- three scheduler containers (`scheduler-1`..`scheduler-3`, node IDs `node-1`..`node-3`) on host ports 50051-50053, each configured through `NODE_ID`, `PORT`, and `PEER_LIST` (see `docs/TECHNICAL_SPEC.md` section 9.6);
 - worker-1 on port 50061;
 - worker-2 on port 50062;
 - worker-3 on port 50063.
@@ -56,23 +56,41 @@ Current NAM-02 behavior:
 - a matching duplicate returns the existing task's current ID/state;
 - conflicting payloads under the same key return `INVALID_ARGUMENT`;
 - `GetTaskStatus` queries the current repository state and returns `NOT_FOUND` for unknown IDs;
-- `leader_id` stays unset until leader-aware behavior is implemented in NAM-05.
+- `leader_id` is the leader this node currently knows from the election (HUY-02); it is empty while an election is in progress. Rejecting or redirecting requests sent to a follower is NAM-05.
 
 The server injects one shared in-memory repository into the service. These are
-process-local operations; dispatch, replication, majority commit, and leader
+process-local operations; replication, majority commit, and leader
 authorization are not yet implemented.
 
 ### Scheduler -> Worker
 
 Defined by `SchedulerWorkerService`.
 
-Current smoke test:
-- scheduler sends `TaskAssignmentRequest`;
-- worker logs the task;
-- worker returns `accepted=true`.
+NAM-03 starts one polling `TaskDispatcher` with the shared repository and worker
+registry. Each cycle selects a creation-time/task-ID ordered snapshot of pending
+tasks and uses round-robin over `listHealthyWorkers()` in stable worker-ID order.
+An atomic repository claim rechecks `PENDING`, records worker ownership, and
+increments the attempt before sending `AssignTask`. Initial assignment uses attempt 1.
+Repository state is authoritative; there is no independent pending queue.
 
 Workers now execute `SLEEP`, `FIBONACCI`, and `PRIME_COUNT` through a bounded pool.
 The dispatcher must record `ASSIGNED` before sending the assignment. See [BIEU-02](BIEU-02.md).
+The assignment client uses the worker's advertised host/port, a finite RPC deadline,
+and a channel closed after each call. An ACK with `accepted=true` leaves `ASSIGNED`.
+Rejection/error/deadline conditionally requeues only the unchanged assignment,
+clears ownership, and retains the consumed attempt. It is eligible again in a later
+cycle with the next attempt number. A cycle never immediately retries its own failure.
+Server shutdown stops dispatch and cancels in-flight delivery.
+
+Ambiguous transport failure can lead to duplicate physical execution after requeue;
+this is at-least-once behavior, not exactly-once. BIEU-02 owns execution/result
+reporting, NAM-04 owns result validation/retry limits, and BIEU-03/BIEU-04 own ongoing
+worker liveness and failed-worker recovery. Registered health alone is not liveness
+evidence. Leader authorization and majority-committed dispatch are not yet implemented.
+
+The worker executes accepted assignments and reports results. The manual
+`WorkerRpcSmokeClient` remains available. See [current status](CURRENT_STATUS.md)
+for dispatch interval/deadline configuration and implementation limits.
 
 ### Worker -> Scheduler
 

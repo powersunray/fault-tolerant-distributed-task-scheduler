@@ -7,6 +7,7 @@ import vn.edu.hcmut.distsys.proto.SubmitTaskRequest;
 import vn.edu.hcmut.distsys.proto.SubmitTaskResponse;
 import vn.edu.hcmut.distsys.proto.GetTaskStatusRequest;
 import vn.edu.hcmut.distsys.proto.GetTaskStatusResponse;
+import vn.edu.hcmut.distsys.scheduler.coordination.CoordinationState;
 import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
 
 import java.util.Objects;
@@ -18,9 +19,11 @@ public final class ClientSchedulerServiceImpl
         extends ClientSchedulerServiceGrpc.ClientSchedulerServiceImplBase {
     private static final Logger LOGGER = Logger.getLogger(ClientSchedulerServiceImpl.class.getName());
     private final InMemoryTaskRepository repository;
+    private final CoordinationState coordination;
 
-    public ClientSchedulerServiceImpl(InMemoryTaskRepository repository) {
+    public ClientSchedulerServiceImpl(InMemoryTaskRepository repository, CoordinationState coordination) {
         this.repository = Objects.requireNonNull(repository, "repository");
+        this.coordination = Objects.requireNonNull(coordination, "coordination");
     }
 
     @Override
@@ -31,10 +34,12 @@ public final class ClientSchedulerServiceImpl
         SubmitTaskResponse response;
         try {
             var task = repository.createOrGetExisting(request.getClientRequestId(), request.getPayload());
-            // leader_id stays unset until coordination supplies an authoritative value.
+            // leader_id is the leader this node currently knows; unset during an election.
+            String knownLeader = coordination.snapshot().leaderId();
             response = SubmitTaskResponse.newBuilder()
                     .setTaskId(task.taskId())
                     .setStatus(TaskProtoMapper.toProto(task.state()))
+                    .setLeaderId(knownLeader == null ? "" : knownLeader)
                     .build();
         } catch (IllegalArgumentException exception) {
             responseObserver.onError(Status.INVALID_ARGUMENT.withDescription(exception.getMessage()).asRuntimeException());

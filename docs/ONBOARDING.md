@@ -119,6 +119,8 @@ Current expected services:
 
 ```text
 scheduler-1 -> localhost:50051
+scheduler-2 -> localhost:50052
+scheduler-3 -> localhost:50053
 worker-1    -> localhost:50061
 worker-2    -> localhost:50062
 worker-3    -> localhost:50063
@@ -142,7 +144,8 @@ Exit code 143 during normal Compose shutdown is expected for Java processes term
 
 Workers now register with the scheduler on startup. For advertised addresses,
 registration retry settings, and the NAM-03 registry interface, see
-[BIEU-01 worker registration](BIEU-01.md). The assignment RPC remains a smoke test.
+[BIEU-01 worker registration](BIEU-01.md). NAM-03 automatically dispatches submitted
+tasks to registered workers; the worker currently logs/acknowledges assignments.
 
 For module-by-module Maven execution, first install local project artifacts:
 
@@ -156,9 +159,12 @@ Terminal A:
 
 ```bash
 cd scheduler-node
+NODE_ID=node-1 PEER_LIST=node-2@localhost:50052,node-3@localhost:50053 \
 mvn org.codehaus.mojo:exec-maven-plugin:3.5.0:java \
   -Dexec.mainClass=vn.edu.hcmut.distsys.scheduler.SchedulerServer
 ```
+
+The scheduler requires `NODE_ID` and `PEER_LIST`; without them it exits with an `Invalid configuration` message. `PORT` defaults to `50051`. See `docs/TECHNICAL_SPEC.md` section 9.6 for all variables.
 
 Terminal B from repository root:
 
@@ -176,10 +182,20 @@ status=PENDING
 leaderId=
 ```
 
+`leaderId` is empty here because a single scheduler cannot win a majority of the three-node cluster, so no leader is known. With all three schedulers running (for example via Docker Compose), it shows the current leader.
+
 The CLI still uses a fixed request ID/payload and localhost address. Submission is
 repository-backed: repeating the CLI request against the same scheduler process
 returns the same task ID. `leaderId` is empty until leader-aware behavior is added
-in NAM-05. Tasks remain `PENDING` until dispatch/execution features are integrated.
+in NAM-05. With no registered workers, tasks remain `PENDING`. Once a worker
+registers, the dispatcher assigns pending tasks and the worker logs task ID, payload,
+and attempt. Successful delivery leaves `ASSIGNED`; actual execution/results remain
+BIEU-02 work. Repeating the CLI then returns the existing task's current status.
+
+The scheduler accepts positive `DISPATCH_INTERVAL_MS` (default `250`) and
+`ASSIGNMENT_TIMEOUT_MS` (default `2000`) environment values. Delivery failure requeues
+for a later cycle and may cause duplicate execution if the original delivery was
+received but its ACK was lost. See [NAM-03 details](CURRENT_STATUS.md#nam-03-scheduler-dispatcher-and-assignment-pipeline).
 
 ### Scheduler -> Worker
 

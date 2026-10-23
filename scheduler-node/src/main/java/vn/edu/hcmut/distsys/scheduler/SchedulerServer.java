@@ -2,34 +2,103 @@ package vn.edu.hcmut.distsys.scheduler;
 
 import io.grpc.Server;
 import io.grpc.ServerBuilder;
+import vn.edu.hcmut.distsys.scheduler.config.ConfigException;
+import vn.edu.hcmut.distsys.scheduler.config.SchedulerConfig;
+import vn.edu.hcmut.distsys.scheduler.coordination.CoordinationState;
+import vn.edu.hcmut.distsys.scheduler.coordination.ElectionManager;
+import vn.edu.hcmut.distsys.scheduler.coordination.GrpcPeerClient;
+import vn.edu.hcmut.distsys.scheduler.coordination.PeerClient;
 import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
 import vn.edu.hcmut.distsys.scheduler.worker.WorkerRegistry;
 
+import java.util.List;
+import java.util.Random;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+
 public class SchedulerServer {
 
-    private static final int PORT = 50051;
-
     public static void main(String[] args) throws Exception {
+
+        SchedulerConfig config;
+        try {
+            config = SchedulerConfig.parse(System.getenv());
+        } catch (ConfigException e) {
+            // Invalid configuration is an operator error: report it plainly and exit,
+            // without a stack trace. Any other exception is a bug and propagates.
+            System.err.println("[Scheduler] Invalid configuration: " + e.getMessage());
+            System.exit(1);
+            return;
+        }
+
+        System.out.println("[Scheduler] Starting with " + config);
+
         InMemoryTaskRepository repository = new InMemoryTaskRepository();
         WorkerRegistry workerRegistry = new WorkerRegistry();
+        TaskDispatcher dispatcher = new TaskDispatcher(repository, workerRegistry,
+                Long.parseLong(System.getenv().getOrDefault("DISPATCH_INTERVAL_MS", "250")),
+                Long.parseLong(System.getenv().getOrDefault("ASSIGNMENT_TIMEOUT_MS", "2000")));
+        CoordinationState coordination = new CoordinationState(config.nodeId());
+
+        // A vote request must give up well before the next election round starts.
+        long voteRpcTimeoutMs = Math.max(1, config.electionTimeoutMinMs() / 2);
+        List<PeerClient> peers = config.peerList().stream()
+                .<PeerClient>map(peer -> new GrpcPeerClient(peer, voteRpcTimeoutMs))
+                .toList();
+
+        ScheduledExecutorService electionTimer = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "election-timer");
+            thread.setDaemon(true);
+            return thread;
+        });
+        ElectionManager election = new ElectionManager(
+                coordination,
+                peers,
+                config.electionTimeoutMinMs(),
+                config.electionTimeoutMaxMs(),
+                new Random(),
+                electionTimer,
+                (nodeId, term) -> { /* already logged by ElectionManager */ });
+
         Server server =
-                ServerBuilder.forPort(PORT)
-                        .addService(new ClientSchedulerServiceImpl(repository))
+                ServerBuilder.forPort(config.port())
+                        .addService(new ClientSchedulerServiceImpl(repository, coordination))
                         .addService(new WorkerSchedulerServiceImpl(workerRegistry, repository))
+                        .addService(new SchedulerCoordinationServiceImpl(election))
                         .build()
                         .start();
 
         System.out.println(
-                "[Scheduler] gRPC server started on port " + PORT
+                "[Scheduler] " + config.nodeId() + " gRPC server started on port " + config.port()
         );
+
+        election.start();
 
         Runtime.getRuntime().addShutdownHook(
                 new Thread(() -> {
                     System.out.println("[Scheduler] Shutting down");
-                    server.shutdown();
+                    election.stop();
+                    electionTimer.shutdownNow();
+                    peers.forEach(PeerClient::close);
+                    try {
+                        dispatcher.close();
+                    } finally {
+                        server.shutdownNow();
+                    }
                 })
         );
 
-        server.awaitTermination();
+        try {
+            dispatcher.start();
+            server.awaitTermination();
+        } finally {
+            try {
+                dispatcher.close();
+            } finally {
+                server.shutdownNow();
+                server.awaitTermination(5, TimeUnit.SECONDS);
+            }
+        }
     }
 }

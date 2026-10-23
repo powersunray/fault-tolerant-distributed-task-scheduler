@@ -73,8 +73,6 @@ An atomic repository claim rechecks `PENDING`, records worker ownership, and
 increments the attempt before sending `AssignTask`. Initial assignment uses attempt 1.
 Repository state is authoritative; there is no independent pending queue.
 
-Workers now execute `SLEEP`, `FIBONACCI`, and `PRIME_COUNT` through a bounded pool.
-The dispatcher must record `ASSIGNED` before sending the assignment. See [BIEU-02](BIEU-02.md).
 The assignment client uses the worker's advertised host/port, a finite RPC deadline,
 and a channel closed after each call. An ACK with `accepted=true` leaves `ASSIGNED`.
 Rejection/error/deadline conditionally requeues only the unchanged assignment,
@@ -85,29 +83,33 @@ Server shutdown stops dispatch and cancels in-flight delivery.
 Ambiguous transport failure can lead to duplicate physical execution after requeue;
 this is at-least-once behavior, not exactly-once. BIEU-02 owns execution/result
 reporting, NAM-04 owns result validation/retry limits, and BIEU-03/BIEU-04 own ongoing
-worker liveness and failed-worker recovery. Registered health alone is not liveness
-evidence. Leader authorization and majority-committed dispatch are not yet implemented.
+worker liveness and failed-worker recovery. BIEU-03 heartbeat timeouts now determine
+worker health. Leader authorization and majority-committed dispatch are not yet implemented.
 
-The worker executes accepted assignments and reports results. The manual
-`WorkerRpcSmokeClient` remains available. See [current status](CURRENT_STATUS.md)
-for dispatch interval/deadline configuration and implementation limits.
+Current assignment behavior:
+- scheduler sends `TaskAssignmentRequest`;
+- worker validates ownership/status and queues the task in a bounded executor;
+- worker returns acceptance, then reports start and terminal result separately.
+
+Workers now execute `SLEEP`, `FIBONACCI`, and `PRIME_COUNT` through a bounded pool.
+The dispatcher must record `ASSIGNED` before sending the assignment. See [BIEU-02](BIEU-02.md).
 
 ### Worker -> Scheduler
 
 Defined by `WorkerSchedulerService`.
 
-Implemented BIEU-01 behavior:
+Implemented BIEU-01/02/03 behavior:
 - worker registration with configured advertised addresses;
 - a shared in-memory registry with atomic duplicate-ID replacement;
-- immutable worker listings for the NAM-03 dispatcher.
+- immutable worker listings for the NAM-03 dispatcher;
 - `ReportTaskStarted` and `ReportTaskResult` with atomic task ownership/attempt validation;
 - terminal success/failure output available through client task-status queries.
+- periodic heartbeat with scheduler receipt-time liveness tracking and re-registration.
 
-Registration marks workers healthy initially; ongoing liveness, leader authorization,
-and replication are not implemented. See [BIEU-01](BIEU-01.md).
-
-Planned responsibilities:
-- worker heartbeat;
+Registration marks workers healthy initially; missed heartbeats lead to `SUSPECTED`
+then `UNAVAILABLE`. Only currently healthy workers appear in dispatcher listings.
+Leader authorization, replication, and automatic task recovery remain unimplemented.
+See [BIEU-01](BIEU-01.md), [BIEU-02](BIEU-02.md), and [BIEU-03](BIEU-03.md).
 
 ### Scheduler <-> Scheduler
 

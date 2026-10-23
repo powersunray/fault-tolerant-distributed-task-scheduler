@@ -6,8 +6,8 @@ Workers start their assignment RPC server before registering their advertised
 address with the configured scheduler. Each RPC has a deadline; `UNAVAILABLE`
 and `DEADLINE_EXCEEDED` retry at a configurable interval until success or shutdown.
 Permanent RPC errors and `accepted=false` stop startup instead of retrying forever.
-Registration stops after success; scheduler restart/re-registration through
-heartbeat handling is future BIEU-03 work.
+Registration stops after success; [BIEU-03](BIEU-03.md) adds heartbeat-driven
+re-registration after a scheduler restart.
 
 ## Configuration
 
@@ -33,7 +33,7 @@ No startup ordering is required because registration retries transient failures.
 `WorkerSchedulerServiceImpl`. Inject this same instance into the NAM-03 dispatcher.
 
 - `listHealthyWorkers()` returns immutable worker snapshots ordered by worker ID.
-- Each `WorkerRecord` exposes `workerId()`, `host()`, `port()`, and `status()`.
+- Each `WorkerRecord` exposes `workerId()`, `host()`, `port()`, `status()`, and (since BIEU-03) `lastSeenAt()`.
 - `findById(id)` returns an optional current snapshot.
 - `listWorkers()` lists every registered worker for inspection.
 - `register(id, host, port)` atomically inserts or replaces one logical worker.
@@ -43,12 +43,11 @@ No startup ordering is required because registration retries transient failures.
 
 Use `host()` and `port()` for the assignment gRPC channel. Worker IDs must be unique
 across running processes; this task does not distinguish two processes using the
-same ID. Registration marks workers `HEALTHY`, meaning eligible based on their
-registration only. There is no ongoing liveness evidence until BIEU-03 implements
+same ID. Registration marks workers `HEALTHY`; BIEU-03 subsequently tracks
 heartbeat/timeouts and transitions to `SUSPECTED`/`UNAVAILABLE`.
 
 `RegisterWorker` returns `accepted=true` for valid registrations and gRPC
-`INVALID_ARGUMENT` for invalid fields. Heartbeat and result RPCs remain unimplemented.
+`INVALID_ARGUMENT` for invalid fields. BIEU-02/03 implement result and heartbeat RPCs.
 There is no new listing RPC: the dispatcher reads the in-process registry and the
 scheduler logs the full worker list on registration. The existing proto is unchanged.
 This remains a single-scheduler, in-memory baseline without leader authorization,

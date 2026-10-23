@@ -7,7 +7,7 @@ This guide is for all three team members on macOS Apple Silicon and Windows.
 Install:
 
 - Git
-- JDK 21
+- JDK 25 LTS
 - Apache Maven 3.9+
 - Docker Desktop with Docker Compose v2
 
@@ -34,8 +34,8 @@ docker compose version
 
 Required result:
 
-- `java` and `javac` report Java 21;
-- **Maven must also report Java 21**;
+- `java` and `javac` report Java 25;
+- **Maven must also report Java 25**;
 - Docker Desktop must be running before Docker commands are used.
 
 ### macOS Apple Silicon
@@ -43,7 +43,7 @@ Required result:
 If another JDK is the default:
 
 ```bash
-export JAVA_HOME=$(/usr/libexec/java_home -v 21)
+export JAVA_HOME=$(/usr/libexec/java_home -v 25)
 export PATH="$JAVA_HOME/bin:$PATH"
 ```
 
@@ -53,9 +53,9 @@ The project uses gRPC Java 1.84.0 because its macOS generator artifact contains 
 
 ### Windows
 
-Use a JDK 21 distribution such as Microsoft OpenJDK, Eclipse Temurin, or Oracle JDK.
+Use a JDK 25 distribution such as Microsoft OpenJDK, Eclipse Temurin, or Oracle JDK.
 
-In PowerShell / Command Prompt, verify `JAVA_HOME` points to the JDK 21 installation and that `%JAVA_HOME%\bin` is on `PATH`.
+In PowerShell / Command Prompt, verify `JAVA_HOME` points to the JDK 25 installation and that `%JAVA_HOME%\bin` is on `PATH`.
 
 The simplest check is:
 
@@ -144,8 +144,9 @@ Exit code 143 during normal Compose shutdown is expected for Java processes term
 
 Workers now register with the scheduler on startup. For advertised addresses,
 registration retry settings, and the NAM-03 registry interface, see
-[BIEU-01 worker registration](BIEU-01.md). NAM-03 automatically dispatches submitted
-tasks to registered workers; the worker currently logs/acknowledges assignments.
+[BIEU-01 worker registration](BIEU-01.md). Execution and heartbeat behavior are
+documented in [BIEU-02](BIEU-02.md) and [BIEU-03](BIEU-03.md).
+NAM-03 automatically dispatches submitted tasks to registered healthy workers.
 
 For module-by-module Maven execution, first install local project artifacts:
 
@@ -189,8 +190,7 @@ repository-backed: repeating the CLI request against the same scheduler process
 returns the same task ID. `leaderId` is empty until leader-aware behavior is added
 in NAM-05. With no registered workers, tasks remain `PENDING`. Once a worker
 registers, the dispatcher assigns pending tasks and the worker logs task ID, payload,
-and attempt. Successful delivery leaves `ASSIGNED`; actual execution/results remain
-BIEU-02 work. Repeating the CLI then returns the existing task's current status.
+and attempt. Workers report `RUNNING` and terminal results through BIEU-02. Repeating the CLI then returns the existing task's current status.
 
 The scheduler accepts positive `DISPATCH_INTERVAL_MS` (default `250`) and
 `ASSIGNMENT_TIMEOUT_MS` (default `2000`) environment values. Delivery failure requeues
@@ -199,27 +199,17 @@ received but its ACK was lost. See [NAM-03 details](CURRENT_STATUS.md#nam-03-sch
 
 ### Scheduler -> Worker
 
-Terminal A:
+Run the automated worker scenarios from repository root with Java 25:
 
 ```bash
-cd worker
-mvn org.codehaus.mojo:exec-maven-plugin:3.5.0:java \
-  -Dexec.mainClass=vn.edu.hcmut.distsys.worker.WorkerServer
+mvn clean verify
 ```
 
-Terminal B:
-
-```bash
-cd scheduler-node
-mvn org.codehaus.mojo:exec-maven-plugin:3.5.0:java \
-  -Dexec.mainClass=vn.edu.hcmut.distsys.scheduler.WorkerRpcSmokeClient
-```
-
-Expected scheduler-side output:
-
-```text
-[Scheduler] Worker ACK accepted=true
-```
+Failsafe runs packaged worker processes and verifies registration, execution,
+queryable results, heartbeat during long tasks, and worker kill/restart detection.
+The old fixed-ID `WorkerRpcSmokeClient` does not establish an owned task in the
+scheduler repository, so it is no longer a complete execution demo. NAM-03 must
+record `ASSIGNED` before calling the worker, as described in [BIEU-02](BIEU-02.md).
 
 ## 7. Before starting a feature
 
@@ -265,7 +255,7 @@ If Maven fails:
 mvn -version
 ```
 
-Confirm it uses Java 21.
+Confirm it uses Java 25.
 
 If a module run says `common:1.0-SNAPSHOT` is missing:
 

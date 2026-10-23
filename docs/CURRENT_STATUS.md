@@ -2,9 +2,20 @@
 
 **Baseline:** repository setup and RPC smoke-test infrastructure complete.
 
-**Status:** NAM-01 task domain/repository, NAM-02 client RPCs, BIEU-01 worker registration/registry, BIEU-02 execution/results, NAM-03 dispatch/assignment, HUY-01 scheduler configuration/coordination state, and HUY-02 leader election implemented on the infrastructure baseline.
+**Status:** NAM-01/02/03, BIEU-01/02/03, and HUY-01/02 implemented: task state, client RPCs, dispatch, worker registration, execution, results, liveness, scheduler configuration, and quorum leader election.
 
 ## What already works
+
+### BIEU-03 heartbeat and liveness
+
+Workers send periodic heartbeats on a separate thread, with per-RPC deadlines and
+re-registration when the scheduler no longer recognizes their ID. Scheduler receipt
+time drives `HEALTHY -> SUSPECTED -> UNAVAILABLE`; new heartbeat/registration restores
+health. The shared registry exposes `lastSeenAt` and excludes expired workers from
+`listHealthyWorkers()`. A background monitor and reads refresh liveness.
+
+See [BIEU-03](BIEU-03.md) for configurable intervals, exact timeout semantics, and
+packaged-process kill/restart tests. Detection does not yet trigger task recovery.
 
 ### BIEU-02 execution and result reporting
 
@@ -15,8 +26,7 @@ Unknown/stale/duplicate results are rejected. Both successful output and failure
 diagnostics are stored and exposed in `Task.result` (new field 6).
 
 See [BIEU-02](BIEU-02.md) for payload syntax, queue limits, RPC retry behavior, shared
-protocol compatibility, and the NAM-03 integration contract. No automatic dispatch
-or recovery is included. Packaged-worker integration tests run during Maven verify.
+protocol compatibility, and the NAM-03 integration contract. NAM-03 supplies automatic dispatch; failed-worker recovery remains unimplemented. Packaged-worker integration tests run during Maven verify.
 
 ### BIEU-01 worker registration and registry
 
@@ -27,9 +37,9 @@ address instead of creating another worker. Invalid registrations return
 `INVALID_ARGUMENT`. Transient connection failures retry with a per-call deadline.
 
 NAM-03 injects the same registry and calls `listHealthyWorkers()` to obtain worker
-IDs, hosts, ports, and status. Registration initially marks workers `HEALTHY`; this
-does not implement ongoing liveness detection. Heartbeats, recovery, leader checks,
-replication, and scheduler-restart registration remain future work.
+IDs, hosts, ports, status, and last-seen time. BIEU-03 adds heartbeat-based liveness
+and scheduler-restart re-registration. Recovery, leader checks, and replication
+remain future work.
 
 See [BIEU-01 configuration and integration guide](BIEU-01.md) for the API, runtime
 configuration, duplicate semantics, tests, and Compose verification steps.
@@ -51,8 +61,8 @@ Supported transitions are `PENDING -> ASSIGNED/FAILED`,
 Creation requires nonblank task and client request IDs and starts at attempt zero.
 Assignment requires a worker ID and a caller-supplied positive attempt. Requeue
 clears the worker and retains the attempt. NAM-03 atomically derives assignment
-attempts from current repository state; stale-result checks and retry limits remain
-NAM-04 work. Completion requires a non-null result (empty
+attempts from current repository state; basic stale-result checks are implemented,
+while retry limits remain NAM-04 work. Completion requires a non-null result (empty
 output is allowed). Failure retains the last worker, if any, for diagnostics.
 BIEU-02 additionally stores worker failure text in terminal `FAILED` snapshots.
 Payloads remain opaque strings; no task-type parser or executor is introduced.
@@ -77,7 +87,7 @@ requirements and recovery semantics in technical-spec section 12.
 
 ### Build and code generation
 
-- Java 21 Maven multi-module project.
+- Java 25 LTS Maven multi-module project.
 - Modules: `common`, `scheduler-node`, `worker`, `client`.
 - Protocol Buffers and gRPC Java source generation.
 - gRPC Java 1.84.0, selected because its macOS binary supports Apple Silicon.
@@ -117,7 +127,7 @@ deferred to NAM-05. Idempotency is process-local and lasts only for the lifetime
 the in-memory repository; replication, persistence, and majority commit are absent.
 
 The client CLI still submits a fixed request ID/payload to a fixed localhost address.
-NAM-03 dispatches submitted tasks; workers execute and report results through BIEU-02. NAM-02 tests cover
+NAM-03 dispatches submitted tasks; workers execute tasks and report results through BIEU-02. NAM-02 tests cover
 atomic repository creation, mapping, and real loopback gRPC submission/query/error
 behavior, including concurrent duplicate submissions.
 
@@ -159,9 +169,9 @@ specific to assignment delivery, not NAM-04 worker-result acceptance semantics.
 
 Transport failure is ambiguous: the worker may have received the task even when
 its ACK is lost. Requeue/reassignment can cause duplicate physical execution;
-the design supports at-least-once execution, not exactly-once. Result reporting and
-execution remain BIEU-02 work, stale/duplicate-result validation and retry limits
-remain NAM-04 work, and failed-worker detection/recovery remain BIEU-03/BIEU-04 work.
+the design supports at-least-once execution, not exactly-once. BIEU-02 provides
+execution, result reporting, and basic stale/duplicate guards. BIEU-03 supplies
+worker failure detection; retry limits and failed-worker recovery remain future work.
 Leader authorization, replication, and majority commit remain unimplemented.
 
 Tests cover claims/concurrency, round-robin selection, failure compensation,
@@ -178,9 +188,9 @@ Relevant files:
 
 Current behavior:
 
-1. scheduler-side smoke client sends a fixed `Task`;
-2. worker logs task ID, payload, and attempt;
-3. worker returns `accepted=true`.
+1. a dispatcher/test records ownership and attempt in the task repository;
+2. worker validates and queues the `ASSIGNED` task;
+3. worker reports `RUNNING`, computes the payload, then reports a terminal result.
 
 The worker now executes valid scheduler-owned assignments and reports results.
 The old fixed-ID smoke client does not create a scheduler repository assignment;
@@ -231,8 +241,6 @@ Read in this order:
 
 ## Not implemented yet
 
-- worker heartbeat;
-- worker failure detection;
 - failed-worker recovery/reassignment (assignment-delivery requeue is implemented);
 - retry limit;
 - full retry/attempt policy and recovery integration (basic result guards are implemented);

@@ -133,7 +133,7 @@ The project will not attempt to implement:
 
 ### 4.1 Language
 
-**Java 21 LTS**
+**Java 25 LTS**
 
 Rationale:
 
@@ -1125,7 +1125,7 @@ The project is considered technically complete when all of the following are tru
 
 Unless the team explicitly revises this document, the following are considered agreed decisions:
 
-- **Language:** Java 21
+- **Language:** Java 25 LTS
 - **Communication:** gRPC + Protobuf
 - **Deployment:** Docker Compose
 - **Cluster membership:** static, minimum 3 nodes

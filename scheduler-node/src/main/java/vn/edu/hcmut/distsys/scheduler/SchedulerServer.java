@@ -64,7 +64,7 @@ public class SchedulerServer {
         Server server =
                 ServerBuilder.forPort(config.port())
                         .addService(new ClientSchedulerServiceImpl(repository, coordination))
-                        .addService(new WorkerSchedulerServiceImpl(workerRegistry))
+                        .addService(new WorkerSchedulerServiceImpl(workerRegistry, repository))
                         .addService(new SchedulerCoordinationServiceImpl(election))
                         .build()
                         .start();

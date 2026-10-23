@@ -141,6 +141,37 @@ public final class InMemoryTaskRepository {
         return update(taskId, task -> task.complete(result, clock.instant()));
     }
 
+    public synchronized boolean reportStarted(String taskId, String workerId, int attempt) {
+        TaskRecord task = tasks.get(taskId);
+        if (!matchesAttempt(task, workerId, attempt)) {
+            return false;
+        }
+        if (task.state() == TaskState.RUNNING) {
+            return true;
+        }
+        if (task.state() != TaskState.ASSIGNED) {
+            return false;
+        }
+        tasks.put(taskId, task.transitionTo(TaskState.RUNNING, clock.instant()));
+        return true;
+    }
+
+    public synchronized boolean reportResult(String taskId, String workerId, int attempt,
+                                             boolean success, String result) {
+        Objects.requireNonNull(result, "result");
+        TaskRecord task = tasks.get(taskId);
+        if (!matchesAttempt(task, workerId, attempt) || task.state() != TaskState.RUNNING) {
+            return false;
+        }
+        tasks.put(taskId, success ? task.complete(result, clock.instant()) : task.fail(result, clock.instant()));
+        return true;
+    }
+
+    private boolean matchesAttempt(TaskRecord task, String workerId, int attempt) {
+        return task != null && workerId != null && !workerId.isBlank() && attempt > 0
+                && workerId.equals(task.assignedWorkerId()) && attempt == task.attempt();
+    }
+
     /** Called only under the repository monitor, with internal transformation functions. */
     private TaskRecord update(String taskId, UnaryOperator<TaskRecord> operation) {
         TaskRecord current = tasks.get(Objects.requireNonNull(taskId, "taskId"));

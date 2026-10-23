@@ -5,7 +5,7 @@ import java.util.Objects;
 
 /**
  * Immutable task snapshot. A null worker means no current owner; a null result means
- * no successful output. Requeue clears ownership but retains the last attempt number.
+ * no output. Requeue clears ownership but retains the last attempt number.
  * Timestamps are descriptive wall-clock metadata, not ordering or concurrency tokens.
  */
 public record TaskRecord(
@@ -43,8 +43,8 @@ public record TaskRecord(
         }
         if (state == TaskState.COMPLETED) {
             Objects.requireNonNull(result, "result");
-        } else if (result != null) {
-            throw new IllegalArgumentException("Only COMPLETED tasks have a result");
+        } else if (state != TaskState.FAILED && result != null) {
+            throw new IllegalArgumentException("Only terminal tasks have a result");
         }
     }
 
@@ -76,6 +76,12 @@ public record TaskRecord(
         state.requireTransitionTo(TaskState.COMPLETED);
         return snapshot(TaskState.COMPLETED, assignedWorkerId, attempt,
                 Objects.requireNonNull(output, "output"), at);
+    }
+
+    public TaskRecord fail(String error, Instant at) {
+        state.requireTransitionTo(TaskState.FAILED);
+        return snapshot(TaskState.FAILED, assignedWorkerId, attempt,
+                Objects.requireNonNull(error, "error"), at);
     }
 
     private TaskRecord snapshot(TaskState next, String workerId, int executionAttempt,

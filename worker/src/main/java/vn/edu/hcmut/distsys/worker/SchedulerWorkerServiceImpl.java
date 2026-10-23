@@ -5,37 +5,17 @@ import vn.edu.hcmut.distsys.proto.SchedulerWorkerServiceGrpc;
 import vn.edu.hcmut.distsys.proto.TaskAssignmentRequest;
 import vn.edu.hcmut.distsys.proto.TaskAssignmentResponse;
 
-public class SchedulerWorkerServiceImpl
-        extends SchedulerWorkerServiceGrpc.SchedulerWorkerServiceImplBase {
+public final class SchedulerWorkerServiceImpl extends SchedulerWorkerServiceGrpc.SchedulerWorkerServiceImplBase {
+    private final TaskExecutionEngine engine;
 
-    private final String workerId;
-
-    public SchedulerWorkerServiceImpl(String workerId) {
-        this.workerId = workerId;
+    public SchedulerWorkerServiceImpl(TaskExecutionEngine engine) {
+        this.engine = engine;
     }
 
     @Override
-    public void assignTask(
-            TaskAssignmentRequest request,
-            StreamObserver<TaskAssignmentResponse> responseObserver) {
-
-        var task = request.getTask();
-
-        System.out.println(
-                "[Worker " + workerId + "] Received task: taskId="
-                        + task.getTaskId()
-                        + ", payload="
-                        + task.getPayload()
-                        + ", attempt="
-                        + task.getAttempt()
-        );
-
-        TaskAssignmentResponse response =
-                TaskAssignmentResponse.newBuilder()
-                        .setAccepted(true)
-                        .build();
-
-        responseObserver.onNext(response);
-        responseObserver.onCompleted();
+    public void assignTask(TaskAssignmentRequest request, StreamObserver<TaskAssignmentResponse> observer) {
+        observer.onNext(TaskAssignmentResponse.newBuilder()
+                .setAccepted(request.hasTask() && engine.accept(request.getTask())).build());
+        observer.onCompleted();
     }
 }

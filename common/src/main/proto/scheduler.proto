@@ -30,6 +30,7 @@ message Task {
   TaskStatus status = 3;
   string assigned_worker_id = 4;
   int32 attempt = 5;
+  string result = 6;
 }
 
 message SubmitTaskRequest {
@@ -91,6 +92,16 @@ message TaskResultResponse {
   bool accepted = 1;
 }
 
+message TaskStartedRequest {
+  string worker_id = 1;
+  string task_id = 2;
+  int32 attempt = 3;
+}
+
+message TaskStartedResponse {
+  bool accepted = 1;
+}
+
 message SchedulerHeartbeatRequest {
   string leader_id = 1;
   int64 term = 2;
@@ -134,6 +145,7 @@ service ClientSchedulerService {
 }
 
 service WorkerSchedulerService {
+  rpc ReportTaskStarted(TaskStartedRequest) returns (TaskStartedResponse);
   rpc RegisterWorker(WorkerRegistrationRequest) returns (WorkerRegistrationResponse);
   rpc SendHeartbeat(WorkerHeartbeatRequest) returns (WorkerHeartbeatResponse);
   rpc ReportTaskResult(TaskResultRequest) returns (TaskResultResponse);

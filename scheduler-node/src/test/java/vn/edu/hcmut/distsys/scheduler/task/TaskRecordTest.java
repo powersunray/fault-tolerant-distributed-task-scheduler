@@ -102,7 +102,7 @@ class TaskRecordTest {
                 null, 1, null, CREATED, CREATED));
         assertThrows(NullPointerException.class, () -> new TaskRecord("t", "r", "", COMPLETED,
                 "worker", 1, null, CREATED, CREATED));
-        assertThrows(IllegalArgumentException.class, () -> new TaskRecord("t", "r", "", FAILED,
+        assertThrows(IllegalArgumentException.class, () -> new TaskRecord("t", "r", "", PENDING,
                 null, 0, "output", CREATED, CREATED));
     }
 

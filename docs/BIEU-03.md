@@ -46,7 +46,7 @@ or a Compose override's `environment` section. Existing Compose defaults work un
 
 ## Verification and boundaries
 
-Run Java 21 `mvn clean verify`. Unit/RPC tests cover exact timeout boundaries,
+Run Java 25 `mvn clean verify`. Unit/RPC tests cover exact timeout boundaries,
 re-registration, unknown IDs, invalid configuration, receiver-side timestamps,
 RPC failures and deadlines. Failsafe starts actual worker JAR processes, verifies
 heartbeat during a task longer than the failure timeout, kills one of two workers,
@@ -57,6 +57,6 @@ Manual Compose scenario: start the stack, stop worker-1, inspect scheduler liven
 logs, verify worker-2/3 remain healthy, then start worker-1 again. Detection is timeout
 based suspicion. This does not requeue or reassign tasks; that is BIEU-04. A recent
 heartbeat does not prove that an individual task or executor is making progress.
-Static leader behavior and replication are still absent. Heartbeat re-registration
+Leader-authorized worker RPCs and replication are still absent. Heartbeat re-registration
 restores the worker registry after scheduler restart, not lost in-memory task state.
 Worker IDs must remain unique across processes; incarnation fencing is not implemented.

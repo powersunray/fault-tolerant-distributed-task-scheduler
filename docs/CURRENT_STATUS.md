@@ -87,7 +87,7 @@ requirements and recovery semantics in technical-spec section 12.
 
 ### Build and code generation
 
-- Java 21 Maven multi-module project.
+- Java 25 LTS Maven multi-module project.
 - Modules: `common`, `scheduler-node`, `worker`, `client`.
 - Protocol Buffers and gRPC Java source generation.
 - gRPC Java 1.84.0, selected because its macOS binary supports Apple Silicon.
@@ -243,13 +243,7 @@ Read in this order:
 
 - failed-worker recovery/reassignment (assignment-delivery requeue is implemented);
 - retry limit;
-<<<<<<< HEAD
 - full retry/attempt policy and recovery integration (basic result guards are implemented);
-- multiple scheduler processes;
-- scheduler role/term state;
-=======
-- stale result rejection;
->>>>>>> origin/develop
 - leader heartbeat;
 - scheduler-state replication;
 - majority commit;

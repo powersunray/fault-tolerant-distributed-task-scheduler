@@ -46,7 +46,7 @@ or a Compose override's `environment` section. Existing Compose defaults work un
 
 ## Verification and boundaries
 
-Run Java 25 `mvn clean verify`. Unit/RPC tests cover exact timeout boundaries,
+Run Java 21 `mvn clean verify`. Unit/RPC tests cover exact timeout boundaries,
 re-registration, unknown IDs, invalid configuration, receiver-side timestamps,
 RPC failures and deadlines. Failsafe starts actual worker JAR processes, verifies
 heartbeat during a task longer than the failure timeout, kills one of two workers,

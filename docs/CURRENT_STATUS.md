@@ -87,7 +87,7 @@ requirements and recovery semantics in technical-spec section 12.
 
 ### Build and code generation
 
-- Java 25 LTS Maven multi-module project.
+- Java 21 LTS Maven multi-module project.
 - Modules: `common`, `scheduler-node`, `worker`, `client`.
 - Protocol Buffers and gRPC Java source generation.
 - gRPC Java 1.84.0, selected because its macOS binary supports Apple Silicon.

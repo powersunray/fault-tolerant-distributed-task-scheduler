@@ -7,7 +7,7 @@ This guide is for all three team members on macOS Apple Silicon and Windows.
 Install:
 
 - Git
-- JDK 25 LTS
+- JDK 21 LTS
 - Apache Maven 3.9+
 - Docker Desktop with Docker Compose v2
 
@@ -34,8 +34,8 @@ docker compose version
 
 Required result:
 
-- `java` and `javac` report Java 25;
-- **Maven must also report Java 25**;
+- `java` and `javac` report Java 21;
+- **Maven must also report Java 21**;
 - Docker Desktop must be running before Docker commands are used.
 
 ### macOS Apple Silicon
@@ -43,7 +43,7 @@ Required result:
 If another JDK is the default:
 
 ```bash
-export JAVA_HOME=$(/usr/libexec/java_home -v 25)
+export JAVA_HOME=$(/usr/libexec/java_home -v 21)
 export PATH="$JAVA_HOME/bin:$PATH"
 ```
 
@@ -53,9 +53,9 @@ The project uses gRPC Java 1.84.0 because its macOS generator artifact contains 
 
 ### Windows
 
-Use a JDK 25 distribution such as Microsoft OpenJDK, Eclipse Temurin, or Oracle JDK.
+Use a JDK 21 distribution such as Microsoft OpenJDK, Eclipse Temurin, or Oracle JDK.
 
-In PowerShell / Command Prompt, verify `JAVA_HOME` points to the JDK 25 installation and that `%JAVA_HOME%\bin` is on `PATH`.
+In PowerShell / Command Prompt, verify `JAVA_HOME` points to the JDK 21 installation and that `%JAVA_HOME%\bin` is on `PATH`.
 
 The simplest check is:
 
@@ -199,7 +199,7 @@ received but its ACK was lost. See [NAM-03 details](CURRENT_STATUS.md#nam-03-sch
 
 ### Scheduler -> Worker
 
-Run the automated worker scenarios from repository root with Java 25:
+Run the automated worker scenarios from repository root with Java 21:
 
 ```bash
 mvn clean verify
@@ -255,7 +255,7 @@ If Maven fails:
 mvn -version
 ```
 
-Confirm it uses Java 25.
+Confirm it uses Java 21.
 
 If a module run says `common:1.0-SNAPSHOT` is missing:
 

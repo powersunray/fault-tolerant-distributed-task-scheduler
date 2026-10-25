@@ -29,7 +29,7 @@ bounded re-registration. Long tasks and result retries do not block heartbeat.
 
 ## Verification
 
-- [x] Java 25 `mvn clean verify`: 202 unit/RPC tests and 3 packaged-process integration tests passed on 2026-10-23.
+- [x] Java 21 `mvn clean verify`: 202 unit/RPC tests and 3 packaged-process integration tests passed on 2026-10-25.
 - [x] Exact timeout boundaries, heartbeat recovery, re-registration, unknown worker,
   timestamp handling, config validation, and RPC error/deadline behavior tested.
 - [x] Actual worker JAR remains healthy during a task longer than the failure timeout.
@@ -39,8 +39,7 @@ bounded re-registration. Long tasks and result retries do not block heartbeat.
 - [ ] CI and teammate review.
 - [ ] Docker runtime verification remains subject to the host engine being available.
 
-The verification build used a temporary WSL filesystem copy with Temurin 25.0.5 to avoid
-Windows build-file locks. Detection means suspected failure, not proof of a crash.
+Detection means suspected failure, not proof of a crash.
 Heartbeat does not measure task progress. BIEU-04 still owns task recovery.
 
 ## Integration update (2026-10-23)
@@ -48,8 +47,9 @@ Heartbeat does not measure task progress. BIEU-04 still owns task recovery.
 - Integrated develop at `244d5cc` (HUY-01/02 and NAM-03), preserving election,
   worker result reporting, liveness monitoring, and dispatcher shutdown.
 - Updated packaged-worker tests for the coordination-aware client service.
-- Completed the existing Java 25 migration in Maven, CI, Dockerfiles, and docs.
-  All modules now compile for Java 25; Docker runtime validation is still pending.
+- Integration/build verification passes on the project's Java 21 baseline,
+  reverified on 2026-10-25. Maven, CI, Dockerfiles, and baseline documentation target
+  Java 21; Docker runtime validation is still pending.
 - Registration process check passes startup retries, three registered workers,
   and replacement-address registration without duplicate entries.
 - `docker compose config --quiet` and `git diff --check` pass.

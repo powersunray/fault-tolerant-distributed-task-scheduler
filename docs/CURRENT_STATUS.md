@@ -2,7 +2,7 @@
 
 **Baseline:** repository setup and RPC smoke-test infrastructure complete.
 
-**Status:** NAM-01/02/03, BIEU-01/02/03, and HUY-01/02/03 implemented: task state, client RPCs, dispatch, worker registration, execution, results, liveness, scheduler configuration, quorum leader election, and leader heartbeat.
+**Status:** NAM-01/02/03/04, BIEU-01/02/03, and HUY-01/02/03 implemented: task state, client RPCs, dispatch, attempt limits/stale-result protection, worker registration, execution, results, liveness, scheduler configuration, quorum leader election, and leader heartbeat.
 
 ## What already works
 
@@ -61,8 +61,8 @@ Supported transitions are `PENDING -> ASSIGNED/FAILED`,
 Creation requires nonblank task and client request IDs and starts at attempt zero.
 Assignment requires a worker ID and a caller-supplied positive attempt. Requeue
 clears the worker and retains the attempt. NAM-03 atomically derives assignment
-attempts from current repository state; basic stale-result checks are implemented,
-while retry limits remain NAM-04 work. Completion requires a non-null result (empty
+attempts from current repository state; NAM-04 enforces the configured attempt budget
+and preserves atomic stale-result checks. Completion requires a non-null result (empty
 output is allowed). Failure retains the last worker, if any, for diagnostics.
 BIEU-02 additionally stores worker failure text in terminal `FAILED` snapshots.
 Payloads remain opaque strings; no task-type parser or executor is introduced.
@@ -145,7 +145,8 @@ thread runs cycles with a fixed delay, without busy-waiting. Configuration:
 Each cycle takes an immutable snapshot of `PENDING` tasks ordered by creation time,
 then task ID. There is no separate pending queue. The dispatcher rotates through
 `listHealthyWorkers()` in stable worker-ID order and retains its cursor between
-cycles. With no registered healthy workers, tasks stay `PENDING`. This policy does
+cycles. With no registered healthy workers, eligible tasks stay `PENDING`; exhausted
+tasks become `FAILED` even without a worker. This policy does
 not track worker capacity or prove ongoing liveness; BIEU-03 owns health transitions.
 
 For each selected task, `claimPendingTask` atomically rechecks current eligibility,
@@ -163,7 +164,8 @@ the scheduler thread, and closes channels.
 
 `accepted=true` leaves the task `ASSIGNED`. Rejection, transport errors, and deadlines
 requeue an unchanged assignment to `PENDING`, clearing its worker and retaining the
-consumed attempt. A later claim increments again. Conditional failure compensation
+consumed attempt. A later claim increments again if budget remains, or atomically
+fails the exhausted task without an assignment RPC. Conditional failure compensation
 cannot overwrite a newer assignment, `RUNNING`, or terminal state. This check is
 specific to assignment delivery, not NAM-04 worker-result acceptance semantics.
 
@@ -171,12 +173,48 @@ Transport failure is ambiguous: the worker may have received the task even when
 its ACK is lost. Requeue/reassignment can cause duplicate physical execution;
 the design supports at-least-once execution, not exactly-once. BIEU-02 provides
 execution, result reporting, and basic stale/duplicate guards. BIEU-03 supplies
-worker failure detection; retry limits and failed-worker recovery remain future work.
+worker failure detection; NAM-04 supplies retry limits. Failed-worker recovery remains BIEU-04 work.
 Leader authorization, replication, and majority commit remain unimplemented.
 
 Tests cover claims/concurrency, round-robin selection, failure compensation,
 lifecycle/delay, real gRPC acceptance/rejection/errors/deadlines, channel cleanup,
 and registration -> client submission -> dispatcher -> worker assignment.
+
+### NAM-04 attempt budget and stale-result protection
+
+`MAX_TASK_ATTEMPTS` configures the total assignment budget, including the initial
+assignment, with a default of **3**. It must be a positive integer; explicitly blank,
+non-numeric, zero, negative, and overflowing values fail startup. Surrounding
+whitespace is accepted. `SchedulerServer` parses one immutable `TaskRetryPolicy`
+and injects it into the existing dispatcher.
+
+A new task starts at attempt **0**. Only a successful pending-task claim consumes
+the next attempt: **1**, **2**, then **3** with the default policy. Requeue clears
+ownership and retains the consumed attempt. Under the repository monitor, a bounded
+claim checks current state and budget before assigning; an exhausted `PENDING` task
+instead becomes terminal `FAILED` with an attempt-limit diagnostic in `Task.result`.
+There is no attempt 4 or corresponding assignment RPC. The dispatcher checks
+exhaustion even without healthy workers. Internal no-limit claim and explicit-state
+APIs remain available for tests/lower-level use; runtime dispatch uses bounded claims.
+
+`reportResult` still atomically requires the current worker ID, current attempt,
+and `RUNNING` state. Wrong-worker, old/future-attempt, premature, and duplicate
+terminal reports return `accepted=false` without changing any field or timestamp.
+Exactly one competing terminal report can commit for the current logical attempt.
+Rejected results log `STALE_RESULT_IGNORED` with task/worker IDs, reported attempt,
+and the current attempt/state captured by that same atomic decision. Worker-reported
+`success=false` remains terminal `FAILED`; it does not trigger an infrastructure retry.
+
+`requeueForRetry(observation)` is a conditional hook for BIEU-04: only an exact
+current `ASSIGNED` or `RUNNING` snapshot may return to `PENDING`. Progressed,
+already recovered, newer-attempt, and terminal snapshots cannot be overwritten by
+a delayed observer. BIEU-04 must still detect unavailable workers, identify their
+unfinished tasks, and invoke recovery; none of that automation is implemented here.
+Subsequent bounded claims enforce the same retry policy.
+
+At-least-once physical execution remains possible after ambiguous delivery.
+Current-attempt result suppression protects logical state; it does not provide
+exactly-once physical execution, persistence, leader authorization, or majority commit.
 
 ### Scheduler -> Worker manual smoke client
 
@@ -246,8 +284,6 @@ Read in this order:
 ## Not implemented yet
 
 - failed-worker recovery/reassignment (assignment-delivery requeue is implemented);
-- retry limit;
-- full retry/attempt policy and recovery integration (basic result guards are implemented);
 - scheduler-state replication;
 - majority commit;
 - follower catch-up;

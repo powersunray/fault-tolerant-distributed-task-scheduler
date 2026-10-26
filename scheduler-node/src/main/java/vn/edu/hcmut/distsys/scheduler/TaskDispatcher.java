@@ -2,6 +2,7 @@ package vn.edu.hcmut.distsys.scheduler;
 
 import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
 import vn.edu.hcmut.distsys.scheduler.task.TaskRecord;
+import vn.edu.hcmut.distsys.scheduler.task.TaskRetryPolicy;
 import vn.edu.hcmut.distsys.scheduler.worker.WorkerRecord;
 import vn.edu.hcmut.distsys.scheduler.worker.WorkerRegistry;
 
@@ -25,6 +26,7 @@ public final class TaskDispatcher implements AutoCloseable {
     private final InMemoryTaskRepository repository;
     private final WorkerRegistry workers;
     private final AssignmentSender sender;
+    private final TaskRetryPolicy retryPolicy;
     private final long intervalMs;
     private final ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(
             runnable -> new Thread(runnable, "scheduler-dispatcher"));
@@ -35,17 +37,29 @@ public final class TaskDispatcher implements AutoCloseable {
 
     public TaskDispatcher(InMemoryTaskRepository repository, WorkerRegistry workers,
                           long intervalMs, long assignmentTimeoutMs) {
-        this(repository, workers, intervalMs, new GrpcTaskAssignmentClient(assignmentTimeoutMs));
+        this(repository, workers, intervalMs, assignmentTimeoutMs,
+                new TaskRetryPolicy(TaskRetryPolicy.DEFAULT_MAX_ATTEMPTS));
+    }
+
+    public TaskDispatcher(InMemoryTaskRepository repository, WorkerRegistry workers,
+                          long intervalMs, long assignmentTimeoutMs, TaskRetryPolicy retryPolicy) {
+        this(repository, workers, intervalMs, new GrpcTaskAssignmentClient(assignmentTimeoutMs), retryPolicy);
     }
 
     TaskDispatcher(InMemoryTaskRepository repository, WorkerRegistry workers,
                    long intervalMs, AssignmentSender sender) {
+        this(repository, workers, intervalMs, sender, new TaskRetryPolicy(TaskRetryPolicy.DEFAULT_MAX_ATTEMPTS));
+    }
+
+    TaskDispatcher(InMemoryTaskRepository repository, WorkerRegistry workers,
+                   long intervalMs, AssignmentSender sender, TaskRetryPolicy retryPolicy) {
         if (intervalMs <= 0) {
             throw new IllegalArgumentException("Dispatch interval must be positive");
         }
         this.repository = Objects.requireNonNull(repository, "repository");
         this.workers = Objects.requireNonNull(workers, "workers");
         this.sender = Objects.requireNonNull(sender, "sender");
+        this.retryPolicy = Objects.requireNonNull(retryPolicy, "retryPolicy");
         this.intervalMs = intervalMs;
     }
 
@@ -78,13 +92,16 @@ public final class TaskDispatcher implements AutoCloseable {
                 if (closed.get() || Thread.currentThread().isInterrupted()) {
                     break;
                 }
+                if (repository.failIfAttemptsExhausted(pending.taskId(), retryPolicy)) {
+                    continue;
+                }
                 var healthy = workers.listHealthyWorkers();
                 if (healthy.isEmpty()) {
-                    break;
+                    continue;
                 }
                 int index = nextWorkerIndex % healthy.size();
                 WorkerRecord worker = healthy.get(index);
-                var claimed = repository.claimPendingTask(pending.taskId(), worker.workerId());
+                var claimed = repository.claimPendingTask(pending.taskId(), worker.workerId(), retryPolicy);
                 if (claimed.isEmpty()) {
                     continue;
                 }

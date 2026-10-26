@@ -10,6 +10,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.UnaryOperator;
+import java.util.logging.Logger;
 
 /**
  * Process-local task storage. All public operations synchronize on this instance,
@@ -22,6 +23,7 @@ import java.util.function.UnaryOperator;
  * A future replication layer must invoke mutations only for committed events.
  */
 public final class InMemoryTaskRepository {
+    private static final Logger LOGGER = Logger.getLogger(InMemoryTaskRepository.class.getName());
     private final Map<String, TaskRecord> tasks = new HashMap<>();
     private final Map<String, String> taskIdsByClientRequestId = new HashMap<>();
     private final Clock clock;
@@ -119,6 +121,30 @@ public final class InMemoryTaskRepository {
     }
 
     /**
+     * Applies the attempt budget under the same monitor as eligibility and assignment.
+     * An exhausted PENDING task becomes FAILED without consuming another attempt or
+     * returning an assignment. The two-argument overload remains an internal no-limit API.
+     */
+    public synchronized Optional<TaskRecord> claimPendingTask(String taskId, String workerId, TaskRetryPolicy policy) {
+        if (failIfAttemptsExhausted(taskId, policy)) {
+            return Optional.empty();
+        }
+        return claimPendingTask(taskId, workerId);
+    }
+
+    /** Applies exhaustion even when no healthy worker is available to claim the task. */
+    public synchronized boolean failIfAttemptsExhausted(String taskId, TaskRetryPolicy policy) {
+        Objects.requireNonNull(policy, "policy");
+        TaskRecord current = tasks.get(Objects.requireNonNull(taskId, "taskId"));
+        if (current != null && current.state() == TaskState.PENDING && current.attempt() >= policy.maxAttempts()) {
+            tasks.put(taskId, current.fail("Execution attempt limit exhausted: consumedAttempts="
+                    + current.attempt() + ", maxAttempts=" + policy.maxAttempts(), clock.instant()));
+            return true;
+        }
+        return false;
+    }
+
+    /**
      * Compensates only the unchanged ASSIGNED snapshot whose delivery failed. An old
      * RPC failure must not requeue a newer assignment or a task that has progressed.
      * The consumed attempt is retained by the existing domain requeue transition.
@@ -127,6 +153,23 @@ public final class InMemoryTaskRepository {
         Objects.requireNonNull(assignment, "assignment");
         TaskRecord current = tasks.get(assignment.taskId());
         if (assignment.state() != TaskState.ASSIGNED || !assignment.equals(current)) {
+            return false;
+        }
+        tasks.put(current.taskId(), current.transitionTo(TaskState.PENDING, clock.instant()));
+        return true;
+    }
+
+    /**
+     * Recovery hook for BIEU-04: only the exact observed ASSIGNED/RUNNING snapshot may
+     * return to PENDING. A delayed observation cannot overwrite progress, a newer
+     * assignment, or a terminal result. Requeue retains the consumed attempt; the next
+     * bounded claim applies the retry policy. Worker scanning/detection is the caller's responsibility.
+     */
+    public synchronized boolean requeueForRetry(TaskRecord observation) {
+        Objects.requireNonNull(observation, "observation");
+        TaskRecord current = tasks.get(observation.taskId());
+        if ((observation.state() != TaskState.ASSIGNED && observation.state() != TaskState.RUNNING)
+                || !observation.equals(current)) {
             return false;
         }
         tasks.put(current.taskId(), current.transitionTo(TaskState.PENDING, clock.instant()));
@@ -156,15 +199,24 @@ public final class InMemoryTaskRepository {
         return true;
     }
 
-    public synchronized boolean reportResult(String taskId, String workerId, int attempt,
-                                             boolean success, String result) {
+    public boolean reportResult(String taskId, String workerId, int attempt,
+                                boolean success, String result) {
         Objects.requireNonNull(result, "result");
-        TaskRecord task = tasks.get(taskId);
-        if (!matchesAttempt(task, workerId, attempt) || task.state() != TaskState.RUNNING) {
-            return false;
+        String rejectionMessage;
+        synchronized (this) {
+            TaskRecord task = tasks.get(taskId);
+            if (matchesAttempt(task, workerId, attempt) && task.state() == TaskState.RUNNING) {
+                tasks.put(taskId, success ? task.complete(result, clock.instant()) : task.fail(result, clock.instant()));
+                return true;
+            }
+            // Capture the decision's snapshot before unlocking; logging handlers run afterward.
+            rejectionMessage = "STALE_RESULT_IGNORED taskId=" + taskId + " workerId=" + workerId
+                    + " reportedAttempt=" + attempt
+                    + " currentAttempt=" + (task == null ? "unknown" : task.attempt())
+                    + " currentState=" + (task == null ? "UNKNOWN" : task.state());
         }
-        tasks.put(taskId, success ? task.complete(result, clock.instant()) : task.fail(result, clock.instant()));
-        return true;
+        LOGGER.info(rejectionMessage);
+        return false;
     }
 
     private boolean matchesAttempt(TaskRecord task, String workerId, int attempt) {

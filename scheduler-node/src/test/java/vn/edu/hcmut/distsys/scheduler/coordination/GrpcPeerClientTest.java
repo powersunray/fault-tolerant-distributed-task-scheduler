@@ -4,6 +4,8 @@ import io.grpc.Server;
 import io.grpc.ServerBuilder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import vn.edu.hcmut.distsys.proto.SchedulerHeartbeatRequest;
+import vn.edu.hcmut.distsys.proto.SchedulerHeartbeatResponse;
 import vn.edu.hcmut.distsys.proto.VoteRequest;
 import vn.edu.hcmut.distsys.proto.VoteResponse;
 import vn.edu.hcmut.distsys.scheduler.SchedulerCoordinationServiceImpl;
@@ -42,13 +44,7 @@ class GrpcPeerClientTest {
 
     @Test
     void requestVoteRoundTripsThroughGrpc() throws Exception {
-        ElectionManager voter = new ElectionManager(voterState, List.of(), 3_600_000, 3_600_000,
-                new Random(1), timer, (nodeId, term) -> { });
-        server = ServerBuilder.forPort(0)
-                .addService(new SchedulerCoordinationServiceImpl(voter))
-                .build()
-                .start();
-        client = new GrpcPeerClient(new PeerAddress("node-2", "localhost", server.getPort()), 2_000);
+        startVoterServer();
 
         VoteResponse response = client.requestVote(
                 VoteRequest.newBuilder().setCandidateId("node-1").setTerm(3).build())
@@ -57,6 +53,29 @@ class GrpcPeerClientTest {
         assertTrue(response.getVoteGranted());
         assertEquals(3, response.getCurrentTerm());
         assertEquals("node-1", voterState.snapshot().votedFor());
+    }
+
+    @Test
+    void heartbeatRoundTripsThroughGrpc() throws Exception {
+        startVoterServer();
+
+        SchedulerHeartbeatResponse response = client.sendHeartbeat(
+                SchedulerHeartbeatRequest.newBuilder().setLeaderId("node-1").setTerm(2).build())
+                .get(5, TimeUnit.SECONDS);
+
+        assertTrue(response.getAccepted());
+        assertEquals(2, response.getCurrentTerm());
+        assertEquals("node-1", voterState.snapshot().leaderId());
+    }
+
+    private void startVoterServer() throws Exception {
+        ElectionManager voter = new ElectionManager(voterState, List.of(), 3_600_000, 3_600_000, 3_600_000,
+                new Random(1), timer, (nodeId, term) -> { });
+        server = ServerBuilder.forPort(0)
+                .addService(new SchedulerCoordinationServiceImpl(voter))
+                .build()
+                .start();
+        client = new GrpcPeerClient(new PeerAddress("node-2", "localhost", server.getPort()), 2_000);
     }
 
     @Test

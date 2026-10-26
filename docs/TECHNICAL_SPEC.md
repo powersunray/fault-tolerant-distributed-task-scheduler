@@ -434,14 +434,19 @@ Known limitation — persistence: `currentTerm` and `votedFor` are kept in memor
 7. Any node receiving a message with a higher term updates its term and becomes follower.
 8. A candidate that fails to get a majority waits for another randomized timeout and retries.
 
-Implementation (`ElectionManager`, HUY-02): steps 1, 3, 4, 5, 7 and 8 are implemented; steps 2 and 6 (leader heartbeat) come with HUY-03. Details:
+Implementation (`ElectionManager`, HUY-02 and HUY-03): all eight steps are implemented. Details:
 
-- the election timer is re-armed with a new random delay in `[ELECTION_TIMEOUT_MIN_MS, ELECTION_TIMEOUT_MAX_MS]` whenever an election starts and whenever the node grants a vote; a timeout on a leader is ignored;
+- the election timer is re-armed with a new random delay in `[ELECTION_TIMEOUT_MIN_MS, ELECTION_TIMEOUT_MAX_MS]` whenever an election starts, whenever the node grants a vote, and whenever it accepts a leader heartbeat; a timeout on a leader is ignored;
 - votes for one election are collected as a set of voter IDs, so a repeated response is counted once; majority = `(cluster size / 2) + 1` with cluster size = peers + 1;
-- `RequestVote` RPCs carry a deadline of `ELECTION_TIMEOUT_MIN_MS / 2`; an unanswered request counts as no vote (suspected unreachable);
-- leadership is taken only if the node is still candidate in the election's term (`becomeLeader(term)`), so votes arriving after a newer term was seen are ignored.
+- leadership is taken only if the node is still candidate in the election's term (`becomeLeader(term)`), so votes arriving after a newer term was seen are ignored;
+- a new leader sends a heartbeat round immediately and then every `HEARTBEAT_INTERVAL_MS`, using the existing `SendHeartbeat` RPC (`leader_id`, `term`); each round first checks that the node is still leader of that term and otherwise stops the loop;
+- a heartbeat with an older term is rejected and answered with the receiver's term; a heartbeat with an equal or newer term makes the receiver a follower of the sender (a candidate of the same term keeps its self-vote);
+- any request or response carrying a higher term makes the node adopt it and step down, including a leader receiving a heartbeat reply from a node that has moved on;
+- coordination RPCs carry a deadline of `min(HEARTBEAT_INTERVAL_MS, ELECTION_TIMEOUT_MIN_MS / 2)`; an unanswered request counts as no vote or no acknowledgement (peer suspected unreachable).
 
-Until heartbeats exist, followers keep timing out, so leadership moves to a new term roughly every election timeout. Election safety (at most one leader per term) does not depend on heartbeats and is covered by repeated three-node tests.
+Right after startup, two nodes can time out within milliseconds of each other and run back-to-back elections before the first leader's heartbeat arrives; this is normal and settles within one election timeout.
+
+`SendHeartbeat` is used instead of the unified `AppendEntries` of section 13.2 because it needs no protocol change. Replication (HUY-04) may fold heartbeats into a replication RPC carrying `prevLogIndex`/`prevLogTerm`/`leaderCommit`.
 
 ### 9.4 Voting rule
 
@@ -572,6 +577,8 @@ Followers use leader heartbeat timeout.
 No heartbeat within election timeout -> leader is **suspected** -> start election.
 
 The system should use the wording "suspected failure" in logs/documentation because timeout does not prove physical failure.
+
+Implementation (HUY-03): a leader that crashes or is cut off stops sending heartbeats; the first follower whose randomized election timeout expires logs `election timeout, leader suspected` and starts an election, and the remaining majority elects a new leader in a higher term. If the old leader comes back, the first higher-term message it sees (a heartbeat reply or the new leader's heartbeat) makes it step down and follow the new leader. A leader that is cut off from the majority keeps believing it leads until it hears a higher term; it cannot commit anything without a majority, and the optional quorum-loss step-down of section 16 is not implemented.
 
 ### 11.2 Follower/worker failure
 

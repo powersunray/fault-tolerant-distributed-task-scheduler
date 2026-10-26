@@ -138,6 +138,27 @@ class CoordinationStateTest {
     }
 
     @Test
+    void firstHeartbeatFromLeaderIsAcceptedAsNewLeader() {
+        assertEquals(new HeartbeatDecision(true, 2, true), state.handleHeartbeat(2, "node-2"));
+        assertEquals(new CoordinationSnapshot(Role.FOLLOWER, 2, null, "node-2"), state.snapshot());
+    }
+
+    @Test
+    void repeatedHeartbeatFromSameLeaderIsNotANewLeader() {
+        state.handleHeartbeat(2, "node-2");
+
+        assertEquals(new HeartbeatDecision(true, 2, false), state.handleHeartbeat(2, "node-2"));
+    }
+
+    @Test
+    void heartbeatFromOlderTermIsRejectedWithOurTerm() {
+        state.observeTerm(5);
+
+        assertEquals(new HeartbeatDecision(false, 5, false), state.handleHeartbeat(4, "node-2"));
+        assertNull(state.snapshot().leaderId());
+    }
+
+    @Test
     void grantsFirstVoteRequestOfNewTermAndAdoptsTheTerm() {
         assertEquals(new VoteDecision(true, 2), state.handleVoteRequest(2, "node-2"));
 

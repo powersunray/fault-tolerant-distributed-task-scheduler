@@ -2,7 +2,7 @@
 
 **Baseline:** repository setup and RPC smoke-test infrastructure complete.
 
-**Status:** NAM-01/02/03, BIEU-01/02/03, and HUY-01/02 implemented: task state, client RPCs, dispatch, worker registration, execution, results, liveness, scheduler configuration, and quorum leader election.
+**Status:** NAM-01/02/03, BIEU-01/02/03, and HUY-01/02/03 implemented: task state, client RPCs, dispatch, worker registration, execution, results, liveness, scheduler configuration, quorum leader election, and leader heartbeat.
 
 ## What already works
 
@@ -200,11 +200,15 @@ use the BIEU-02 integration test for the complete execution path.
 
 `scheduler-node` has a `coordination` package with `CoordinationState`: role (`FOLLOWER`/`CANDIDATE`/`LEADER`), `currentTerm`, `votedFor`, and `leaderId`, guarded by one lock and changed only through atomic transitions. Unit tests cover every transition, the late-vote case, and a multi-threaded stress test of the invariants. Term and vote are not persisted across restarts (known limitation, `docs/TECHNICAL_SPEC.md` section 9.2).
 
-### Leader election (HUY-02)
+### Leader election and heartbeat (HUY-02, HUY-03)
 
 Scheduler nodes elect a leader with a Raft-inspired quorum election over the `RequestVote` RPC (`ElectionManager`, `SchedulerCoordinationServiceImpl`): randomized election timeout, term increment and self-vote, one vote per term, majority of the 3-node cluster. A node answers `SubmitTask` with the leader it currently knows (empty during an election).
 
-Leader heartbeats are not implemented yet (HUY-03), so followers keep timing out and leadership moves to a new term every 1.5–3 s by default. Each term still has at most one leader; this is tested by repeated in-process three-node runs, including an isolated node and a cluster without a majority. The "log at least as up-to-date" voting rule is deferred to HUY-04 (no log exists yet).
+The leader sends `SendHeartbeat` to every peer immediately after winning and then every `HEARTBEAT_INTERVAL_MS` (default 500 ms). Followers that accept a heartbeat restart their election timer, so leadership stays stable while the leader is healthy. When the leader stops (crash or network cut), a follower times out (leader suspected), and the majority elects a new leader in a higher term. A returning old leader steps down on the first higher-term message.
+
+Heartbeat-loop startup and cancellation are term-scoped: delayed startup or an old tick cannot cancel a newer term's loop. Deterministic interleaving tests cover both cases.
+
+Tests cover each rule plus in-process three-node runs: stable leadership, killing the leader (repeated), a reconnecting old leader, an isolated node, and a cluster without a majority; each run checks at most one leader per term. The "log at least as up-to-date" voting rule is deferred to HUY-04 (no log exists yet). A leader cut off from the majority keeps its role until it sees a higher term (no quorum-loss step-down).
 
 Interaction with NAM-03: the `TaskDispatcher` currently starts on every scheduler node, independent of the election, and each node has its own in-memory repository. Restricting dispatch to the current leader is part of leader authorization and is not implemented yet. Workers register with `scheduler-1` (`SCHEDULER_HOST`), which may not be the leader.
 
@@ -225,7 +229,7 @@ Interaction with NAM-03: the `TaskDispatcher` currently starts on every schedule
 - `worker-2:50062`
 - `worker-3:50063`
 
-Each scheduler container listens on `50051` internally and receives its `NODE_ID`, `PORT`, and `PEER_LIST` through `environment:`. The three schedulers elect a leader among themselves over `RequestVote` (see "Leader election" above); they do not yet exchange heartbeats or replicate state.
+Each scheduler container listens on `50051` internally and receives its `NODE_ID`, `PORT`, and `PEER_LIST` through `environment:`. The three schedulers elect a leader among themselves and the leader keeps it with heartbeats (see "Leader election and heartbeat" above); they do not replicate state yet.
 
 ## Important files to read before coding
 
@@ -244,7 +248,6 @@ Read in this order:
 - failed-worker recovery/reassignment (assignment-delivery requeue is implemented);
 - retry limit;
 - full retry/attempt policy and recovery integration (basic result guards are implemented);
-- leader heartbeat;
 - scheduler-state replication;
 - majority commit;
 - follower catch-up;

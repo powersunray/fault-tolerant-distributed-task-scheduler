@@ -1,5 +1,7 @@
 package vn.edu.hcmut.distsys.scheduler.coordination;
 
+import vn.edu.hcmut.distsys.proto.SchedulerHeartbeatRequest;
+import vn.edu.hcmut.distsys.proto.SchedulerHeartbeatResponse;
 import vn.edu.hcmut.distsys.proto.VoteRequest;
 import vn.edu.hcmut.distsys.proto.VoteResponse;
 
@@ -15,6 +17,8 @@ public interface PeerClient extends AutoCloseable {
     String peerId();
 
     CompletableFuture<VoteResponse> requestVote(VoteRequest request);
+
+    CompletableFuture<SchedulerHeartbeatResponse> sendHeartbeat(SchedulerHeartbeatRequest request);
 
     @Override
     void close();

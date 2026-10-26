@@ -197,6 +197,16 @@ The scheduler accepts positive `DISPATCH_INTERVAL_MS` (default `250`) and
 for a later cycle and may cause duplicate execution if the original delivery was
 received but its ACK was lost. See [NAM-03 details](CURRENT_STATUS.md#nam-03-scheduler-dispatcher-and-assignment-pipeline).
 
+`MAX_TASK_ATTEMPTS` configures the total assignment budget per task (default `3`,
+including the initial assignment). Set a positive integer in each scheduler's
+environment; explicitly blank/non-numeric, zero, negative, or overflowing values
+are rejected at startup. New tasks start at attempt `0`; assignment consumes the
+next attempt and requeue retains it. Exhausted pending tasks become `FAILED` with
+a diagnostic and no further assignment RPC. Worker-reported execution failures
+remain terminal; failed-worker recovery automation is still BIEU-04 work.
+Stale/duplicate results return `accepted=false` and log `STALE_RESULT_IGNORED`.
+See [NAM-04 details](CURRENT_STATUS.md#nam-04-attempt-budget-and-stale-result-protection).
+
 ### Scheduler -> Worker
 
 Run the automated worker scenarios from repository root with Java 21:

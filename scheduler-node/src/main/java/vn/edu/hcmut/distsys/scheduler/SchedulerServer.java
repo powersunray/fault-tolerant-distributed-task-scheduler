@@ -9,6 +9,7 @@ import vn.edu.hcmut.distsys.scheduler.coordination.ElectionManager;
 import vn.edu.hcmut.distsys.scheduler.coordination.GrpcPeerClient;
 import vn.edu.hcmut.distsys.scheduler.coordination.PeerClient;
 import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
+import vn.edu.hcmut.distsys.scheduler.task.TaskRetryPolicy;
 import vn.edu.hcmut.distsys.scheduler.worker.WorkerRegistry;
 import vn.edu.hcmut.distsys.scheduler.worker.WorkerLivenessConfig;
 import vn.edu.hcmut.distsys.scheduler.worker.WorkerLivenessMonitor;
@@ -42,7 +43,8 @@ public class SchedulerServer {
         WorkerRegistry workerRegistry = new WorkerRegistry(livenessConfig, Clock.systemUTC(), System::nanoTime);
         TaskDispatcher dispatcher = new TaskDispatcher(repository, workerRegistry,
                 Long.parseLong(System.getenv().getOrDefault("DISPATCH_INTERVAL_MS", "250")),
-                Long.parseLong(System.getenv().getOrDefault("ASSIGNMENT_TIMEOUT_MS", "2000")));
+                Long.parseLong(System.getenv().getOrDefault("ASSIGNMENT_TIMEOUT_MS", "2000")),
+                TaskRetryPolicy.from(System.getenv()));
         CoordinationState coordination = new CoordinationState(config.nodeId());
 
         // An RPC must give up before the next heartbeat round and well before the next

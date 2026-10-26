@@ -373,7 +373,10 @@ TaskRecord {
 
 ### 8.3 Attempt number
 
-Each reassignment increments the `attempt` number.
+A new task starts at attempt **0**. An atomic `PENDING -> ASSIGNED` claim consumes
+the next execution attempt: the first assignment uses **1**, and each subsequent
+assignment increments the stored attempt. Requeue itself clears ownership and
+retains the consumed attempt; it does not increment it.
 
 Example:
 
@@ -387,6 +390,29 @@ Task A, attempt 2 -> Worker 3
 If Worker 2 later returns the result for attempt 1, the leader rejects it as stale.
 
 This prevents an old worker response from overwriting the current scheduler state.
+
+### 8.4 Assignment attempt limit (NAM-04)
+
+`MAX_TASK_ATTEMPTS` is a positive integer, default **3**, counting the initial
+assignment as well as subsequent assignments. An explicitly blank, non-numeric,
+zero, negative, or overflowing value is invalid; surrounding whitespace is trimmed.
+This budget includes delivery attempts whose RPC fails or whose worker rejects the
+assignment, because a transport error cannot establish whether execution began.
+
+`TaskRetryPolicy` is parsed once by the scheduler and injected into its dispatcher.
+Under the repository monitor, bounded claims check eligibility and the current
+attempt before mutation. When a `PENDING` task has consumed the configured budget,
+it becomes terminal `FAILED` with an exhaustion diagnostic, retaining its attempt
+count. No assignment RPC is sent and no attempt beyond the maximum is generated.
+Dispatch also applies exhaustion when no healthy worker is available. The internal
+two-argument claim API remains unrestricted for lower-level/test use; production
+dispatch uses the policy-aware overload.
+
+A worker-reported execution error (`success=false`) remains terminal `FAILED`,
+regardless of remaining budget. It is not automatically treated as a retryable
+infrastructure failure. At-least-once physical execution remains possible; exactly
+one terminal result for the current logical attempt may be applied, and only while
+the task is `RUNNING` and worker ID/attempt both match.
 
 ---
 
@@ -604,14 +630,19 @@ On node restart:
 
 ### 12.1 Worker crashes before task completion
 
-Expected behavior:
+Expected behavior (automatic detection/recovery integration remains BIEU-04 work):
 
 ```text
 Worker failure detected
-        -> assigned task becomes PENDING
-        -> attempt number incremented
-        -> task assigned to another healthy worker
+        -> exact observed ASSIGNED/RUNNING task becomes PENDING (attempt retained)
+        -> next claim consumes the next attempt and assigns another healthy worker
+           OR marks the task FAILED if its attempt budget is already exhausted
 ```
+
+NAM-04 exposes `requeueForRetry(observation)` under the repository monitor. Only an
+exact current `ASSIGNED`/`RUNNING` snapshot is eligible. A delayed observation cannot
+overwrite a progressed, newer-assignment, already recovered, or terminal snapshot.
+This API does not scan workers, subscribe to liveness changes, or start recovery.
 
 ### 12.2 Result arrives after reassignment
 
@@ -623,9 +654,15 @@ attempt
 workerNodeId
 ```
 
-Leader accepts result only if the attempt matches the current task attempt and task is not already completed.
+The scheduler accepts a result only if its worker ID and positive attempt match the
+current task ownership and the current task is `RUNNING`. The check and terminal
+update are atomic, so two competing terminal reports cannot both commit.
 
-Otherwise result is logged and ignored as stale/duplicate.
+Otherwise the result is rejected (`accepted=false`) and logged as
+`STALE_RESULT_IGNORED`, including task ID, worker ID, reported attempt, and the
+current attempt/state observed by that atomic check. Rejection leaves state,
+result, worker, attempt, and timestamps unchanged. Duplicate results after
+`COMPLETED` or `FAILED` are rejected even if their output is identical.
 
 ### 12.3 Leader crashes during scheduling
 

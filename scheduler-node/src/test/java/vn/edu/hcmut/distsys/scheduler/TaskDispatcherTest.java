@@ -2,8 +2,11 @@ package vn.edu.hcmut.distsys.scheduler;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
 import vn.edu.hcmut.distsys.scheduler.task.TaskState;
+import vn.edu.hcmut.distsys.scheduler.task.TaskRetryPolicy;
 import vn.edu.hcmut.distsys.scheduler.worker.WorkerRegistry;
 
 import java.time.Clock;
@@ -167,5 +170,65 @@ class TaskDispatcherTest {
         dispatcher.close();
         dispatcher.close();
         assertThrows(IllegalStateException.class, dispatcher::start);
+    }
+
+    @Test
+    void defaultBudgetSendsThreeAttemptsAndNeverSendsAFourth() {
+        registry.register("worker", "localhost", 1234);
+        repository.create("task", "request", "payload");
+        List<Integer> sent = new ArrayList<>();
+        try (var dispatcher = new TaskDispatcher(repository, registry, 100, (worker, task) -> {
+            sent.add(task.attempt());
+            return false;
+        })) {
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                dispatcher.dispatchOnce();
+                assertEquals(TaskState.PENDING, repository.findByTaskId("task").orElseThrow().state());
+                assertEquals(attempt, repository.findByTaskId("task").orElseThrow().attempt());
+            }
+            dispatcher.dispatchOnce();
+            var failed = repository.findByTaskId("task").orElseThrow();
+            assertEquals(TaskState.FAILED, failed.state());
+            assertEquals(3, failed.attempt());
+            assertTrue(failed.result().contains("maxAttempts=3"));
+            dispatcher.dispatchOnce();
+            assertSame(failed, repository.findByTaskId("task").orElseThrow());
+        }
+        assertEquals(List.of(1, 2, 3), sent);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2, 5})
+    void injectedBudgetControlsDispatchAndExhaustionWithoutAnotherRpc(int maximum) {
+        registry.register("worker", "localhost", 1234);
+        repository.create("task", "request", "payload");
+        AtomicInteger deliveries = new AtomicInteger();
+        try (var dispatcher = new TaskDispatcher(repository, registry, 100, (worker, task) -> {
+            assertTrue(task.attempt() <= maximum);
+            deliveries.incrementAndGet();
+            return false;
+        }, new TaskRetryPolicy(maximum))) {
+            for (int i = 0; i <= maximum; i++) dispatcher.dispatchOnce();
+        }
+        assertEquals(maximum, deliveries.get());
+        var failed = repository.findByTaskId("task").orElseThrow();
+        assertEquals(TaskState.FAILED, failed.state());
+        assertEquals(maximum, failed.attempt());
+    }
+
+    @Test
+    void exhaustionIsAppliedEvenWhenNoHealthyWorkerIsAvailable() {
+        var pending = repository.create("a-pending", "request-a", "payload");
+        repository.create("z-exhausted", "request-z", "payload");
+        var last = repository.claimPendingTask("z-exhausted", "worker").orElseThrow();
+        assertTrue(repository.requeueAfterDeliveryFailure(last));
+        try (var dispatcher = new TaskDispatcher(repository, registry, 100, (worker, task) -> {
+            fail("No assignment RPC may be sent for an exhausted task");
+            return true;
+        }, new TaskRetryPolicy(1))) {
+            dispatcher.dispatchOnce();
+        }
+        assertSame(pending, repository.findByTaskId(pending.taskId()).orElseThrow());
+        assertEquals(TaskState.FAILED, repository.findByTaskId("z-exhausted").orElseThrow().state());
     }
 }

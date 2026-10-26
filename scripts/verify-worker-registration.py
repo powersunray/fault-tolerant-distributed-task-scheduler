@@ -72,7 +72,10 @@ def verify(directory):
         }))
     wait_for(lambda: all("Registration retry:" in log.read_text() for log in worker_logs),
              "all workers retrying before scheduler startup")
-    start("scheduler-node/target/scheduler-node-1.0-SNAPSHOT.jar", scheduler_log)
+    start("scheduler-node/target/scheduler-node-1.0-SNAPSHOT.jar", scheduler_log, {
+        "NODE_ID": "registration-test", "PORT": "50051",
+        "PEER_LIST": f"unused-peer@127.0.0.1:{free_port()}",
+    })
     wait_for(lambda: all("Registered with scheduler" in log.read_text() for log in worker_logs),
              "three workers registered")
     lines = [line for line in scheduler_log.read_text().splitlines() if "Registered workers:" in line]

@@ -10,6 +10,9 @@ import vn.edu.hcmut.distsys.scheduler.coordination.GrpcPeerClient;
 import vn.edu.hcmut.distsys.scheduler.coordination.PeerClient;
 import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
 import vn.edu.hcmut.distsys.scheduler.worker.WorkerRegistry;
+import vn.edu.hcmut.distsys.scheduler.worker.WorkerLivenessConfig;
+import vn.edu.hcmut.distsys.scheduler.worker.WorkerLivenessMonitor;
+import java.time.Clock;
 
 import java.util.List;
 import java.util.Random;
@@ -35,7 +38,8 @@ public class SchedulerServer {
         System.out.println("[Scheduler] Starting with " + config);
 
         InMemoryTaskRepository repository = new InMemoryTaskRepository();
-        WorkerRegistry workerRegistry = new WorkerRegistry();
+        WorkerLivenessConfig livenessConfig = WorkerLivenessConfig.from(System.getenv());
+        WorkerRegistry workerRegistry = new WorkerRegistry(livenessConfig, Clock.systemUTC(), System::nanoTime);
         TaskDispatcher dispatcher = new TaskDispatcher(repository, workerRegistry,
                 Long.parseLong(System.getenv().getOrDefault("DISPATCH_INTERVAL_MS", "250")),
                 Long.parseLong(System.getenv().getOrDefault("ASSIGNMENT_TIMEOUT_MS", "2000")));
@@ -67,7 +71,7 @@ public class SchedulerServer {
         Server server =
                 ServerBuilder.forPort(config.port())
                         .addService(new ClientSchedulerServiceImpl(repository, coordination))
-                        .addService(new WorkerSchedulerServiceImpl(workerRegistry))
+                        .addService(new WorkerSchedulerServiceImpl(workerRegistry, repository))
                         .addService(new SchedulerCoordinationServiceImpl(election))
                         .build()
                         .start();
@@ -76,31 +80,36 @@ public class SchedulerServer {
                 "[Scheduler] " + config.nodeId() + " gRPC server started on port " + config.port()
         );
 
-        election.start();
+        try (var monitor = new WorkerLivenessMonitor(workerRegistry, livenessConfig)) {
+            Runtime.getRuntime().addShutdownHook(
+                    new Thread(() -> {
+                        System.out.println("[Scheduler] Shutting down");
+                        election.stop();
+                        electionTimer.shutdownNow();
+                        peers.forEach(PeerClient::close);
+                        try {
+                            monitor.close();
+                            dispatcher.close();
+                        } finally {
+                            server.shutdownNow();
+                        }
+                    })
+            );
 
-        Runtime.getRuntime().addShutdownHook(
-                new Thread(() -> {
-                    System.out.println("[Scheduler] Shutting down");
-                    election.stop();
-                    electionTimer.shutdownNow();
-                    peers.forEach(PeerClient::close);
-                    try {
-                        dispatcher.close();
-                    } finally {
-                        server.shutdownNow();
-                    }
-                })
-        );
-
-        try {
-            dispatcher.start();
-            server.awaitTermination();
-        } finally {
             try {
-                dispatcher.close();
+                election.start();
+                dispatcher.start();
+                server.awaitTermination();
             } finally {
-                server.shutdownNow();
-                server.awaitTermination(5, TimeUnit.SECONDS);
+                election.stop();
+                electionTimer.shutdownNow();
+                peers.forEach(PeerClient::close);
+                try {
+                    dispatcher.close();
+                } finally {
+                    server.shutdownNow();
+                    server.awaitTermination(5, TimeUnit.SECONDS);
+                }
             }
         }
     }

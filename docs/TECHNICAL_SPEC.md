@@ -1132,7 +1132,7 @@ The project is considered technically complete when all of the following are tru
 
 Unless the team explicitly revises this document, the following are considered agreed decisions:
 
-- **Language:** Java 21
+- **Language:** Java 21 LTS
 - **Communication:** gRPC + Protobuf
 - **Deployment:** Docker Compose
 - **Cluster membership:** static, minimum 3 nodes

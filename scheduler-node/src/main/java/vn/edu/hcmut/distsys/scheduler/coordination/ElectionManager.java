@@ -218,7 +218,8 @@ public final class ElectionManager {
     private void startHeartbeats(long term) {
         sendHeartbeats(term);
         synchronized (this) {
-            if (!running) {
+            // A newer election may install its loop while this term's initial send is in flight.
+            if (!running || term < heartbeatTerm) {
                 return;
             }
             if (heartbeats != null) {

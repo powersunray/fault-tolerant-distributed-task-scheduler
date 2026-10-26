@@ -5,15 +5,66 @@ import io.grpc.stub.StreamObserver;
 import vn.edu.hcmut.distsys.proto.WorkerRegistrationRequest;
 import vn.edu.hcmut.distsys.proto.WorkerRegistrationResponse;
 import vn.edu.hcmut.distsys.proto.WorkerSchedulerServiceGrpc;
+import vn.edu.hcmut.distsys.proto.TaskStartedRequest;
+import vn.edu.hcmut.distsys.proto.TaskStartedResponse;
+import vn.edu.hcmut.distsys.proto.TaskResultRequest;
+import vn.edu.hcmut.distsys.proto.TaskResultResponse;
+import vn.edu.hcmut.distsys.proto.WorkerHeartbeatRequest;
+import vn.edu.hcmut.distsys.proto.WorkerHeartbeatResponse;
+import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
 import vn.edu.hcmut.distsys.scheduler.worker.WorkerRegistry;
 
 import java.util.Objects;
 
 public final class WorkerSchedulerServiceImpl extends WorkerSchedulerServiceGrpc.WorkerSchedulerServiceImplBase {
     private final WorkerRegistry registry;
+    private final InMemoryTaskRepository tasks;
 
     public WorkerSchedulerServiceImpl(WorkerRegistry registry) {
+        this(registry, new InMemoryTaskRepository());
+    }
+
+    public WorkerSchedulerServiceImpl(WorkerRegistry registry, InMemoryTaskRepository tasks) {
         this.registry = Objects.requireNonNull(registry, "registry");
+        this.tasks = Objects.requireNonNull(tasks, "tasks");
+    }
+
+    @Override
+    public void reportTaskStarted(TaskStartedRequest request, StreamObserver<TaskStartedResponse> observer) {
+        if (!validAttempt(request.getWorkerId(), request.getTaskId(), request.getAttempt(), observer)) return;
+        boolean accepted = tasks.reportStarted(request.getTaskId(), request.getWorkerId(), request.getAttempt());
+        observer.onNext(TaskStartedResponse.newBuilder().setAccepted(accepted).build());
+        observer.onCompleted();
+    }
+
+    @Override
+    public void reportTaskResult(TaskResultRequest request, StreamObserver<TaskResultResponse> observer) {
+        if (!validAttempt(request.getWorkerId(), request.getTaskId(), request.getAttempt(), observer)) return;
+        boolean accepted = tasks.reportResult(request.getTaskId(), request.getWorkerId(), request.getAttempt(),
+                request.getSuccess(), request.getResult());
+        System.out.println("[Scheduler] Task result taskId=" + request.getTaskId()
+                + " attempt=" + request.getAttempt() + " success=" + request.getSuccess() + " accepted=" + accepted);
+        observer.onNext(TaskResultResponse.newBuilder().setAccepted(accepted).build());
+        observer.onCompleted();
+    }
+
+    private boolean validAttempt(String workerId, String taskId, int attempt, StreamObserver<?> observer) {
+        if (workerId.isBlank() || taskId.isBlank() || attempt <= 0) {
+            observer.onError(Status.INVALID_ARGUMENT.withDescription("worker_id, task_id and positive attempt required")
+                    .asRuntimeException());
+            return false;
+        }
+        return true;
+    }
+
+    @Override
+    public void sendHeartbeat(WorkerHeartbeatRequest request, StreamObserver<WorkerHeartbeatResponse> observer) {
+        if (request.getWorkerId().isBlank()) {
+            observer.onError(Status.INVALID_ARGUMENT.withDescription("worker_id must not be blank").asRuntimeException());
+            return;
+        }
+        observer.onNext(WorkerHeartbeatResponse.newBuilder().setAccepted(registry.heartbeat(request.getWorkerId())).build());
+        observer.onCompleted();
     }
 
     @Override

@@ -8,7 +8,7 @@ This is an HCMUT Distributed Systems mini project:
 
 **Design and Implementation of a Fault-Tolerant Distributed Task Scheduler with Automatic Leader Election and Failure Recovery**
 
-The implementation language is Java 21 with Maven, gRPC, Protobuf, and Docker Compose.
+The implementation language is Java 21 LTS with Maven, gRPC, Protobuf, and Docker Compose.
 
 The project intentionally implements a **Raft-inspired subset**, not full production Raft.
 
@@ -138,7 +138,7 @@ Never reuse an existing protobuf field number for a different meaning.
 
 ## Build and verification
 
-Use Java 21.
+Use Java 21 LTS.
 
 From repository root, the normal verification command is:
 

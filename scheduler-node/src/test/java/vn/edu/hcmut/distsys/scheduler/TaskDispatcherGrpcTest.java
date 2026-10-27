@@ -149,8 +149,10 @@ class TaskDispatcherGrpcTest {
 
     @Test
     void workerRegistrationAndClientSubmissionFeedTheSharedDispatcher() throws Exception {
+        var coordination = new CoordinationState("node-1");
+        assertTrue(coordination.becomeLeader(coordination.becomeCandidate().orElseThrow()));
         Server scheduler = ServerBuilder.forPort(0)
-                .addService(new ClientSchedulerServiceImpl(repository, new CoordinationState("node-1")))
+                .addService(new ClientSchedulerServiceImpl(repository, coordination))
                 .addService(new WorkerSchedulerServiceImpl(registry)).build().start();
         ManagedChannel channel = ManagedChannelBuilder.forAddress("localhost", scheduler.getPort()).usePlaintext().build();
         try (var dispatcher = dispatcher(3000)) {

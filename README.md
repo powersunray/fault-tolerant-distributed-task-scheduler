@@ -50,16 +50,17 @@ The repository currently provides:
 
 - Java 21 LTS + Maven multi-module build;
 - Protobuf/gRPC code generation;
-- repository-backed Client -> Scheduler `SubmitTask`/`GetTaskStatus` with atomic client-request idempotency;
+- leader-aware Client -> Scheduler submission/status queries with bounded failover and process-local client-request idempotency;
 - worker registration, bounded task execution, result reporting, and heartbeat liveness;
-- registered-worker round-robin dispatch with bounded `AssignTask` RPCs and delivery-failure requeue;
+- leader-gated registered-worker round-robin dispatch with bounded `AssignTask` RPCs and delivery-failure requeue;
 - executable shaded JARs;
 - Docker Compose with three scheduler nodes and three workers;
 - GitHub Actions CI for Java 21 Maven verification;
 - PR template and contribution workflow.
 
-Task recovery, leader heartbeat, and replication remain
-unfinished. See `docs/CURRENT_STATUS.md` for implemented behavior and limitations.
+Task recovery, replicated task-state failover, and worker leader routing remain
+unfinished. Client failover does not preserve old-leader tasks or cross-leader
+idempotency. See `docs/CURRENT_STATUS.md` for implemented behavior and limitations.
 
 ## Quick build
 

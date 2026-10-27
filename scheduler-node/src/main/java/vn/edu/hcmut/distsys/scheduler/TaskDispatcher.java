@@ -16,10 +16,11 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
- * Single-threaded polling dispatcher for the current single-scheduler baseline.
+ * Single-threaded polling dispatcher over this scheduler's process-local repository.
  * The repository is authoritative; a cycle snapshot is not a separate work queue.
  * Failed delivery is ambiguous and requeue permits at-least-once execution.
- * Leader authorization and committed-event application remain coordination work.
+ * Runtime authority is checked for local mutations and again before network delivery;
+ * term-fenced assignments and committed-event application remain HUY-04 work.
  */
 public final class TaskDispatcher implements AutoCloseable {
     private static final Logger LOGGER = Logger.getLogger(TaskDispatcher.class.getName());
@@ -27,6 +28,7 @@ public final class TaskDispatcher implements AutoCloseable {
     private final WorkerRegistry workers;
     private final AssignmentSender sender;
     private final TaskRetryPolicy retryPolicy;
+    private final LeaderAuthority authority;
     private final long intervalMs;
     private final ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(
             runnable -> new Thread(runnable, "scheduler-dispatcher"));
@@ -35,24 +37,40 @@ public final class TaskDispatcher implements AutoCloseable {
     private boolean started;
     private int nextWorkerIndex;
 
+    /** Compatibility/lower-level test helper; behaves as always-leader. */
     public TaskDispatcher(InMemoryTaskRepository repository, WorkerRegistry workers,
                           long intervalMs, long assignmentTimeoutMs) {
         this(repository, workers, intervalMs, assignmentTimeoutMs,
                 new TaskRetryPolicy(TaskRetryPolicy.DEFAULT_MAX_ATTEMPTS));
     }
 
+    /** Compatibility/lower-level test helper; behaves as always-leader. */
     public TaskDispatcher(InMemoryTaskRepository repository, WorkerRegistry workers,
                           long intervalMs, long assignmentTimeoutMs, TaskRetryPolicy retryPolicy) {
         this(repository, workers, intervalMs, new GrpcTaskAssignmentClient(assignmentTimeoutMs), retryPolicy);
     }
 
+    /** Production entry point; use {@link LeaderAuthority#forNode} for atomic role/mutation checks. */
+    public TaskDispatcher(InMemoryTaskRepository repository, WorkerRegistry workers,
+                          long intervalMs, long assignmentTimeoutMs, TaskRetryPolicy retryPolicy,
+                          LeaderAuthority authority) {
+        this(repository, workers, intervalMs, new GrpcTaskAssignmentClient(assignmentTimeoutMs), retryPolicy, authority);
+    }
+
+    /** Compatibility/lower-level test helper; behaves as always-leader. */
     TaskDispatcher(InMemoryTaskRepository repository, WorkerRegistry workers,
                    long intervalMs, AssignmentSender sender) {
         this(repository, workers, intervalMs, sender, new TaskRetryPolicy(TaskRetryPolicy.DEFAULT_MAX_ATTEMPTS));
     }
 
+    /** Compatibility/lower-level test helper; behaves as always-leader. */
     TaskDispatcher(InMemoryTaskRepository repository, WorkerRegistry workers,
                    long intervalMs, AssignmentSender sender, TaskRetryPolicy retryPolicy) {
+        this(repository, workers, intervalMs, sender, retryPolicy, () -> true);
+    }
+
+    TaskDispatcher(InMemoryTaskRepository repository, WorkerRegistry workers,
+                   long intervalMs, AssignmentSender sender, TaskRetryPolicy retryPolicy, LeaderAuthority authority) {
         if (intervalMs <= 0) {
             throw new IllegalArgumentException("Dispatch interval must be positive");
         }
@@ -60,6 +78,7 @@ public final class TaskDispatcher implements AutoCloseable {
         this.workers = Objects.requireNonNull(workers, "workers");
         this.sender = Objects.requireNonNull(sender, "sender");
         this.retryPolicy = Objects.requireNonNull(retryPolicy, "retryPolicy");
+        this.authority = Objects.requireNonNull(authority, "authority");
         this.intervalMs = intervalMs;
     }
 
@@ -84,15 +103,19 @@ public final class TaskDispatcher implements AutoCloseable {
 
     /** Each task in this bounded snapshot gets at most one delivery attempt per cycle. */
     void dispatchOnce() {
-        if (closed.get() || !cycleLock.tryLock()) {
+        if (closed.get() || !authority.isLeader() || !cycleLock.tryLock()) {
             return;
         }
         try {
             for (TaskRecord pending : repository.listPendingTasks()) {
-                if (closed.get() || Thread.currentThread().isInterrupted()) {
+                if (closed.get() || Thread.currentThread().isInterrupted() || !authority.isLeader()) {
                     break;
                 }
-                if (repository.failIfAttemptsExhausted(pending.taskId(), retryPolicy)) {
+                var exhausted = authority.whileLeader(() -> repository.failIfAttemptsExhausted(pending.taskId(), retryPolicy));
+                if (exhausted.isEmpty()) {
+                    break;
+                }
+                if (exhausted.get()) {
                     continue;
                 }
                 var healthy = workers.listHealthyWorkers();
@@ -101,12 +124,19 @@ public final class TaskDispatcher implements AutoCloseable {
                 }
                 int index = nextWorkerIndex % healthy.size();
                 WorkerRecord worker = healthy.get(index);
-                var claimed = repository.claimPendingTask(pending.taskId(), worker.workerId(), retryPolicy);
-                if (claimed.isEmpty()) {
+                var claim = authority.whileLeader(() -> repository.claimPendingTask(pending.taskId(), worker.workerId(), retryPolicy));
+                if (claim.isEmpty()) {
+                    break;
+                }
+                if (claim.get().isEmpty()) {
                     continue;
                 }
                 nextWorkerIndex = (index + 1) % healthy.size();
-                TaskRecord assignment = claimed.get();
+                TaskRecord assignment = claim.get().get();
+                if (!authority.isLeader()) {
+                    repository.requeueAfterDeliveryFailure(assignment);
+                    break;
+                }
                 boolean accepted = false;
                 try {
                     accepted = sender.assign(worker, assignment);

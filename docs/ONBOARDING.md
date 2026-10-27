@@ -154,7 +154,7 @@ For module-by-module Maven execution, first install local project artifacts:
 mvn install -DskipTests
 ```
 
-### Client -> Scheduler
+### Leader-aware client -> Scheduler
 
 Terminal A:
 
@@ -167,10 +167,29 @@ mvn org.codehaus.mojo:exec-maven-plugin:3.5.0:java \
 
 The scheduler requires `NODE_ID` and `PEER_LIST`; without them it exits with an `Invalid configuration` message. `PORT` defaults to `50051`. See `docs/TECHNICAL_SPEC.md` section 9.6 for all variables.
 
-Terminal B from repository root:
+Start the other two schedulers in separate terminals (from `scheduler-node`):
+
+```bash
+NODE_ID=node-2 PORT=50052 PEER_LIST=node-1@localhost:50051,node-3@localhost:50053 \
+mvn org.codehaus.mojo:exec-maven-plugin:3.5.0:java \
+  -Dexec.mainClass=vn.edu.hcmut.distsys.scheduler.SchedulerServer
+```
+
+```bash
+NODE_ID=node-3 PORT=50053 PEER_LIST=node-1@localhost:50051,node-2@localhost:50052 \
+mvn org.codehaus.mojo:exec-maven-plugin:3.5.0:java \
+  -Dexec.mainClass=vn.edu.hcmut.distsys.scheduler.SchedulerServer
+```
+
+Alternatively, `docker compose up -d scheduler-1 scheduler-2 scheduler-3` starts
+the same three endpoints exposed on localhost. A single node in this configured
+three-node cluster cannot elect a leader; the client then exhausts its retry window.
+
+In another terminal from repository root:
 
 ```bash
 cd client
+SCHEDULER_ADDRESSES=node-1@localhost:50051,node-2@localhost:50052,node-3@localhost:50053 \
 mvn org.codehaus.mojo:exec-maven-plugin:3.5.0:java \
   -Dexec.mainClass=vn.edu.hcmut.distsys.client.TaskClient
 ```
@@ -180,17 +199,43 @@ Expected client output includes:
 ```text
 Task submitted successfully
 status=PENDING
-leaderId=
+leaderId=node-2
 ```
 
-`leaderId` is empty here because a single scheduler cannot win a majority of the three-node cluster, so no leader is known. With all three schedulers running (for example via Docker Compose), it shows the current leader.
+`node-2` is illustrative; whichever scheduler wins the election supplies its own ID.
+The CLI still uses a fixed demo request ID/payload. Submission is repository-backed:
+repeating it against the same leader process returns the same task ID/current state.
+Only the leader dispatches. If it has no healthy registered workers, eligible tasks
+remain `PENDING`; workers that receive assignments execute/report through BIEU-02.
 
-The CLI still uses a fixed request ID/payload and localhost address. Submission is
-repository-backed: repeating the CLI request against the same scheduler process
-returns the same task ID. `leaderId` is empty until leader-aware behavior is added
-in NAM-05. With no registered workers, tasks remain `PENDING`. Once a worker
-registers, the dispatcher assigns pending tasks and the worker logs task ID, payload,
-and attempt. Workers report `RUNNING` and terminal results through BIEU-02. Repeating the CLI then returns the existing task's current status.
+Client configuration:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SCHEDULER_ADDRESSES` | `node-1@localhost:50051,node-2@localhost:50052,node-3@localhost:50053` | Ordered scheduler ID -> client-reachable hostname/IPv4 and port |
+| `CLIENT_RPC_TIMEOUT_MS` | `1000` | Deadline per RPC |
+| `CLIENT_RETRY_TIMEOUT_MS` | `10000` | Total retry window per submission/query |
+| `CLIENT_RETRY_BACKOFF_MS` | `200` | Delay between complete fallback rounds |
+
+IDs must be nonblank/unique, hosts nonblank, and ports 1..65535. Surrounding
+entry/field whitespace is trimmed; malformed/empty/duplicate entries are errors.
+Timing values must be positive integer milliseconds up to one day; blank is invalid.
+Do not reuse `PEER_LIST`: Docker peers use internal service addresses/ports while
+this client uses host-reachable addresses.
+
+Followers/candidates reject both submission and status queries with
+`FAILED_PRECONDITION` / `NOT_LEADER` and optional `leader-id` trailing metadata.
+`LeaderAwareTaskClient` follows configured hints, falls back across endpoints,
+and retries transient transport/election errors within finite deadlines. The same
+request ID/payload is retained on every retry. Other application errors propagate
+without endless retry. The same client object can discover a newly elected leader.
+
+Workers are **not** leader-aware: they still register/heartbeat/report to their one
+configured scheduler (`scheduler-1` in Compose), which may not be the elected leader.
+The leader may therefore have no worker entries, and worker results are not rerouted.
+Client failover also does not preserve old-leader tasks: repositories/idempotency
+are process-local until HUY-04. If acceptance is followed by response loss and leader
+failure, retrying the same key on a new leader may create another logical task.
 
 The scheduler accepts positive `DISPATCH_INTERVAL_MS` (default `250`) and
 `ASSIGNMENT_TIMEOUT_MS` (default `2000`) environment values. Delivery failure requeues

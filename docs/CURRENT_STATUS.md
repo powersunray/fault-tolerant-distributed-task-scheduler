@@ -2,7 +2,7 @@
 
 **Baseline:** repository setup and RPC smoke-test infrastructure complete.
 
-**Status:** NAM-01/02/03/04, BIEU-01/02/03, and HUY-01/02/03 implemented: task state, client RPCs, dispatch, attempt limits/stale-result protection, worker registration, execution, results, liveness, scheduler configuration, quorum leader election, and leader heartbeat.
+**Status:** NAM-01/02/03/04/05, BIEU-01/02/03, and HUY-01/02/03 implemented: task state, leader-routed client RPCs, leader-gated dispatch, attempt limits/stale-result protection, worker registration, execution, results, liveness, scheduler configuration, quorum leader election, and leader heartbeat.
 
 ## What already works
 
@@ -79,11 +79,9 @@ operations provide process-local atomicity only, with no leader authorization,
 replication, or majority commit. HUY-04 must apply committed events through the
 state model and extend timestamp/event handling as needed for deterministic replay.
 
-Specification clarification: technical-spec sections 7.1/8.1 describe client-supplied
-task IDs, while the current RPC and protocol note use `client_request_id` with
-scheduler-generated task IDs. NAM-01 preserves both identifiers and leaves RPC
-semantics unchanged. The extra recovery/error edges above follow the NAM-01
-requirements and recovery semantics in technical-spec section 12.
+Task identity uses client-supplied `client_request_id` and scheduler-generated
+internal task IDs. Both identifiers are preserved. The recovery/error edges above
+follow the NAM-01 requirements and recovery semantics in technical-spec section 12.
 
 ### Build and code generation
 
@@ -120,13 +118,16 @@ maps every domain state and the fields supported by the existing proto `Task`.
 Since BIEU-02, terminal output/failure text is exposed through additive `Task.result`
 field 6. Timestamps and client request IDs remain internal.
 
-`leader_id` is the leader this node currently knows from the HUY-02 election, or
-empty (the proto3 default) while an election is in progress. Any node still accepts
-submissions; leader authorization, hints, and client retry/redirection remain
-deferred to NAM-05. Idempotency is process-local and lasts only for the lifetime of
-the in-memory repository; replication, persistence, and majority commit are absent.
+NAM-05 routes both client RPCs to the leader. A successful `SubmitTask` response
+reports that leader's own ID. Followers/candidates return the shared `NOT_LEADER`
+error described below, including on status queries, so their local repositories
+cannot produce a misleading `NOT_FOUND`. Validation, idempotency, and `NOT_FOUND`
+behavior are preserved once the request reaches a leader. Idempotency is process-local
+and lasts only for the lifetime of the in-memory repository; replication,
+persistence, and majority commit are absent.
 
-The client CLI still submits a fixed request ID/payload to a fixed localhost address.
+The client CLI still submits a fixed request ID/payload; its scheduler endpoints
+are configurable and leader discovery is automatic.
 NAM-03 dispatches submitted tasks; workers execute tasks and report results through BIEU-02. NAM-02 tests cover
 atomic repository creation, mapping, and real loopback gRPC submission/query/error
 behavior, including concurrent duplicate submissions.
@@ -134,7 +135,8 @@ behavior, including concurrent duplicate submissions.
 ### NAM-03 scheduler dispatcher and assignment pipeline
 
 `SchedulerServer` starts one `TaskDispatcher` using the same repository and registry
-as the client/registration services, and stops it during shutdown. One scheduled
+as the client/registration services, and stops it during shutdown. Runtime dispatch
+uses `LeaderAuthority.forNode(coordination)`. One scheduled
 thread runs cycles with a fixed delay, without busy-waiting. Configuration:
 
 | Environment variable | Default | Meaning |
@@ -174,7 +176,8 @@ its ACK is lost. Requeue/reassignment can cause duplicate physical execution;
 the design supports at-least-once execution, not exactly-once. BIEU-02 provides
 execution, result reporting, and basic stale/duplicate guards. BIEU-03 supplies
 worker failure detection; NAM-04 supplies retry limits. Failed-worker recovery remains BIEU-04 work.
-Leader authorization, replication, and majority commit remain unimplemented.
+Client/dispatcher authority is implemented in NAM-05; replication and majority
+commit remain unimplemented. Worker RPC leader routing is not implemented.
 
 Tests cover claims/concurrency, round-robin selection, failure compensation,
 lifecycle/delay, real gRPC acceptance/rejection/errors/deadlines, channel cleanup,
@@ -214,7 +217,62 @@ Subsequent bounded claims enforce the same retry policy.
 
 At-least-once physical execution remains possible after ambiguous delivery.
 Current-attempt result suppression protects logical state; it does not provide
-exactly-once physical execution, persistence, leader authorization, or majority commit.
+exactly-once physical execution, persistence, or majority commit.
+
+### NAM-05 leader-aware client and dispatcher authority
+
+`SubmitTask` and `GetTaskStatus` on a follower/candidate return gRPC
+`FAILED_PRECONDITION` with the exact description `NOT_LEADER`. If the node knows
+the leader ID, it adds ASCII trailing metadata `leader-id`; otherwise no hint is
+sent. `common` defines this contract once in `LeaderRouting`, used by server and
+client. No normal response accompanies this error, and no host/port is advertised.
+The client resolves IDs using its own reachable endpoint configuration.
+
+Client configuration:
+
+| Environment variable | Default | Meaning |
+|---|---|---|
+| `SCHEDULER_ADDRESSES` | `node-1@localhost:50051,node-2@localhost:50052,node-3@localhost:50053` | Ordered client-reachable ID/hostname-or-IPv4/port entries |
+| `CLIENT_RPC_TIMEOUT_MS` | `1000` | Maximum deadline per RPC |
+| `CLIENT_RETRY_TIMEOUT_MS` | `10000` | Total retry window per submission/query, covering the default election timeout |
+| `CLIENT_RETRY_BACKOFF_MS` | `200` | Pause between complete fallback rounds |
+
+IDs must be nonblank and unique, hosts nonblank, and ports in 1..65535. Malformed,
+duplicate, empty, or trailing-empty entries are rejected; surrounding entry/field
+whitespace is trimmed. Timing values must be positive integers no greater than
+one day; explicitly blank values are invalid. `PEER_LIST` is not reused because
+peer addresses and client-reachable Docker host ports can differ.
+
+`LeaderAwareTaskClient` caches successful leader routing and reuses one channel per
+configured scheduler. It follows a valid configured hint promptly, otherwise probes
+in configured order. It retries only `NOT_LEADER`, `UNAVAILABLE`, and
+`DEADLINE_EXCEEDED`; other application errors propagate. A scheduler is tried at
+most once per fallback round, preventing stale/cyclic hints from causing a hot loop.
+Per-RPC deadlines are capped by the remaining overall window, backoff is bounded,
+and exhaustion returns `DEADLINE_EXCEEDED`. Every submission retry uses the same
+immutable request ID and payload. All channels are closed by `close()`.
+
+Follower/candidate client calls cannot mutate the repository. The short role check
+and local repository operation share the coordination monitor; response delivery
+does not. The runtime dispatcher similarly gates exhaustion and claims under that
+monitor, rechecks authority before sending, and conditionally requeues an unchanged
+claim if authority is observed lost. The same running dispatcher responds to role
+changes without restart. Network RPCs never run under the coordination monitor.
+Lower-level dispatcher constructors without authority remain test helpers.
+
+Pre-HUY-04 limits: a role change can still occur after the final delivery check;
+worker assignments are not term-fenced. An isolated old leader retains its role
+until it observes a higher term. No quorum-loss step-down or majority commit is
+introduced. Task repositories and idempotency remain process-local: an accepted
+task need not exist on a new leader, and a lost response followed by leader failure
+can create a second logical task when the same key is retried on that new leader.
+Client failover does not imply task-state failover.
+
+Workers still register, heartbeat, and report results to their single configured
+`SCHEDULER_HOST`/`SCHEDULER_PORT` (Compose uses `scheduler-1`). Their RPC behavior is
+unchanged. A different elected leader can therefore have no registered workers,
+and result routing remains tied to the configured scheduler. Worker leader-aware
+routing and registry/state replication remain coordinated integration work.
 
 ### Scheduler -> Worker manual smoke client
 
@@ -248,7 +306,7 @@ Heartbeat-loop startup and cancellation are term-scoped: delayed startup or an o
 
 Tests cover each rule plus in-process three-node runs: stable leadership, killing the leader (repeated), a reconnecting old leader, an isolated node, and a cluster without a majority; each run checks at most one leader per term. The "log at least as up-to-date" voting rule is deferred to HUY-04 (no log exists yet). A leader cut off from the majority keeps its role until it sees a higher term (no quorum-loss step-down).
 
-Interaction with NAM-03: the `TaskDispatcher` currently starts on every scheduler node, independent of the election, and each node has its own in-memory repository. Restricting dispatch to the current leader is part of leader authorization and is not implemented yet. Workers register with `scheduler-1` (`SCHEDULER_HOST`), which may not be the leader.
+Interaction with NAM-03: each node starts a dispatcher with its local repository, but NAM-05 permits new dispatch work only while that node is leader. Workers still register with `scheduler-1` (`SCHEDULER_HOST`), which may not be the leader; NAM-05 does not make workers leader-aware.
 
 ### Scheduler configuration (HUY-01)
 
@@ -287,7 +345,7 @@ Read in this order:
 - scheduler-state replication;
 - majority commit;
 - follower catch-up;
-- leader-aware client behavior and redirect/hint when contacting a follower (NAM-05);
+- worker leader routing and worker-registry/state replication;
 - multi-process failure tests (unit and loopback gRPC tests exist in `scheduler-node`);
 - experiment scripts and final demo automation.
 
@@ -295,7 +353,6 @@ Read in this order:
 
 These are intentional smoke-test shortcuts and should disappear during implementation:
 
-- client connects to `localhost:50051`;
 - worker smoke client connects to `localhost:50061`;
 - client request ID and payload are fixed;
 - worker smoke task is fixed;

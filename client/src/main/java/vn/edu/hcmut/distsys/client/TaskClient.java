@@ -1,28 +1,14 @@
 package vn.edu.hcmut.distsys.client;
 
-import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
-import vn.edu.hcmut.distsys.proto.ClientSchedulerServiceGrpc;
 import vn.edu.hcmut.distsys.proto.SubmitTaskRequest;
 import vn.edu.hcmut.distsys.proto.SubmitTaskResponse;
-
-import java.util.concurrent.TimeUnit;
 
 public class TaskClient {
 
     public static void main(String[] args) throws Exception {
 
-        ManagedChannel channel =
-                ManagedChannelBuilder
-                        .forAddress("localhost", 50051)
-                        .usePlaintext()
-                        .build();
-
-        try {
-            var stub =
-                    ClientSchedulerServiceGrpc
-                            .newBlockingStub(channel);
-
+        ClientConfig config = ClientConfig.from(System.getenv());
+        try (var client = new LeaderAwareTaskClient(config)) {
             SubmitTaskRequest request =
                     SubmitTaskRequest.newBuilder()
                             .setClientRequestId("client-request-001")
@@ -30,7 +16,7 @@ public class TaskClient {
                             .build();
 
             SubmitTaskResponse response =
-                    stub.submitTask(request);
+                    client.submitTask(request);
 
             System.out.println(
                     "[Client] Task submitted successfully"
@@ -48,9 +34,6 @@ public class TaskClient {
                     "[Client] leaderId=" + response.getLeaderId()
             );
 
-        } finally {
-            channel.shutdown()
-                    .awaitTermination(5, TimeUnit.SECONDS);
         }
     }
 }

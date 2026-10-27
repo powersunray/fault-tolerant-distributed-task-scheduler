@@ -20,6 +20,7 @@ import vn.edu.hcmut.distsys.proto.TaskStatus;
 import vn.edu.hcmut.distsys.scheduler.coordination.CoordinationState;
 import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
 import vn.edu.hcmut.distsys.scheduler.task.TaskState;
+import vn.edu.hcmut.distsys.rpc.LeaderRouting;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -43,6 +44,7 @@ class ClientSchedulerServiceImplTest {
 
     @BeforeEach
     void startServer() throws Exception {
+        assertTrue(coordination.becomeLeader(coordination.becomeCandidate().orElseThrow()));
         server = ServerBuilder.forPort(0)
                 .addService(new ClientSchedulerServiceImpl(repository, coordination)).build().start();
         channel = ManagedChannelBuilder.forAddress("localhost", server.getPort()).usePlaintext().build();
@@ -70,7 +72,7 @@ class ClientSchedulerServiceImplTest {
         var response = submit("request", " opaque \n");
         assertDoesNotThrow(() -> UUID.fromString(response.getTaskId()));
         assertEquals(TaskStatus.PENDING, response.getStatus());
-        assertEquals("", response.getLeaderId());
+        assertEquals("node-1", response.getLeaderId());
         var task = repository.findByTaskId(response.getTaskId()).orElseThrow();
         assertEquals("request", task.clientRequestId());
         assertEquals(" opaque \n", task.payload());
@@ -79,10 +81,18 @@ class ClientSchedulerServiceImplTest {
     }
 
     @Test
-    void submissionReportsLeaderKnownToThisNode() {
+    void followerRejectsSubmissionWithKnownLeaderAndPreservesRepository() {
+        var existing = repository.create("existing", "existing-request", "payload");
+        var pending = repository.listPendingTasks();
         coordination.acceptLeader(3, "node-2");
-
-        assertEquals("node-2", submit("request", "payload").getLeaderId());
+        var error = assertThrows(StatusRuntimeException.class, () -> submit("request", "payload"));
+        assertNotLeader(error, "node-2");
+        assertTrue(repository.findByClientRequestId("request").isEmpty());
+        assertEquals(pending, repository.listPendingTasks());
+        assertSame(existing, repository.findByTaskId("existing").orElseThrow());
+        assertNotLeader(assertThrows(StatusRuntimeException.class,
+                () -> submit("existing-request", "conflicting payload")), "node-2");
+        assertNotLeader(assertThrows(StatusRuntimeException.class, () -> submit("", "payload")), "node-2");
     }
 
     @Test
@@ -193,5 +203,49 @@ class ClientSchedulerServiceImplTest {
     private SubmitTaskResponse submit(String id, String payload) {
         return stub.withDeadlineAfter(5, TimeUnit.SECONDS).submitTask(SubmitTaskRequest.newBuilder()
                 .setClientRequestId(id).setPayload(payload).build());
+    }
+
+    @Test
+    void candidateAndUnknownLeaderFollowerRejectWithoutInventingHints() {
+        coordination.observeTerm(2);
+        assertNotLeader(assertThrows(StatusRuntimeException.class, () -> submit("request", "payload")), null);
+        coordination.becomeCandidate();
+        assertNotLeader(assertThrows(StatusRuntimeException.class, () -> submit("request", "payload")), null);
+        var query = GetTaskStatusRequest.newBuilder().setTaskId("unknown").build();
+        assertNotLeader(assertThrows(StatusRuntimeException.class, () -> stub.getTaskStatus(query)), null);
+        assertTrue(repository.findByClientRequestId("request").isEmpty());
+        assertTrue(repository.listPendingTasks().isEmpty());
+    }
+
+    @Test
+    void followerRoutesQueriesInsteadOfReturningProcessLocalNotFound() {
+        var existing = repository.create("existing", "request", "payload");
+        coordination.acceptLeader(2, "node-2");
+        for (String id : List.of("existing", "unknown", "")) {
+            var query = GetTaskStatusRequest.newBuilder().setTaskId(id).build();
+            assertNotLeader(assertThrows(StatusRuntimeException.class, () -> stub.getTaskStatus(query)), "node-2");
+        }
+        assertSame(existing, repository.findByTaskId("existing").orElseThrow());
+    }
+
+    @Test
+    void roleChangesAreObservedByTheSameServiceInstance() {
+        var first = submit("request", "payload");
+        coordination.acceptLeader(2, "node-2");
+        assertNotLeader(assertThrows(StatusRuntimeException.class, () -> submit("request", "payload")), "node-2");
+        long nextTerm = coordination.becomeCandidate().orElseThrow();
+        assertNotLeader(assertThrows(StatusRuntimeException.class, () -> submit("request", "payload")), null);
+        assertTrue(coordination.becomeLeader(nextTerm));
+        assertEquals(first.getTaskId(), submit("request", "payload").getTaskId());
+        assertEquals("node-1", submit("request", "payload").getLeaderId());
+        assertEquals(first.getTaskId(), stub.getTaskStatus(GetTaskStatusRequest.newBuilder()
+                .setTaskId(first.getTaskId()).build()).getTask().getTaskId());
+    }
+
+    private static void assertNotLeader(StatusRuntimeException error, String leader) {
+        assertEquals(Status.Code.FAILED_PRECONDITION, error.getStatus().getCode());
+        assertEquals("NOT_LEADER", error.getStatus().getDescription());
+        assertNotNull(error.getTrailers());
+        assertEquals(leader, error.getTrailers().get(LeaderRouting.LEADER_ID));
     }
 }

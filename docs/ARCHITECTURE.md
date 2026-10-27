@@ -55,12 +55,15 @@ Current NAM-02 behavior:
 - a new request receives a scheduler-generated UUID and starts in `PENDING`;
 - a matching duplicate returns the existing task's current ID/state;
 - conflicting payloads under the same key return `INVALID_ARGUMENT`;
-- `GetTaskStatus` queries the current repository state and returns `NOT_FOUND` for unknown IDs;
-- `leader_id` is the leader this node currently knows from the election (HUY-02); it is empty while an election is in progress. Rejecting or redirecting requests sent to a follower is NAM-05.
+- NAM-05 routes submission and status queries to the leader; only that leader returns `NOT_FOUND` for unknown IDs;
+- followers/candidates return `FAILED_PRECONDITION` / `NOT_LEADER`, with optional `leader-id` trailing metadata;
+- successful submission reports the serving leader's own ID.
 
 The server injects one shared in-memory repository into the service. These are
-process-local operations; replication, majority commit, and leader
-authorization are not yet implemented.
+process-local operations. The client maps leader hints through its configured
+`SCHEDULER_ADDRESSES`, retries within finite deadlines, and can discover a new
+leader using the same client instance. Replication and majority commit are not yet
+implemented; a new leader does not inherit the old repository or idempotency keys.
 
 ### Scheduler -> Worker
 
@@ -72,6 +75,11 @@ tasks and uses round-robin over `listHealthyWorkers()` in stable worker-ID order
 An atomic repository claim rechecks `PENDING`, records worker ownership, and
 increments the attempt before sending `AssignTask`. Initial assignment uses attempt 1.
 Repository state is authoritative; there is no independent pending queue.
+NAM-05 gates runtime exhaustion/claim mutations under the local coordination role
+lock and rechecks leadership before delivery. Followers/candidates do no new work.
+An unchanged claim is compensated if step-down is observed before delivery; the
+network call itself remains outside the lock. A final-check/role-change race remains
+until term-fenced assignment/replication integration in HUY-04.
 
 The assignment client uses the worker's advertised host/port, a finite RPC deadline,
 and a channel closed after each call. An ACK with `accepted=true` leaves `ASSIGNED`.
@@ -84,7 +92,8 @@ Ambiguous transport failure can lead to duplicate physical execution after reque
 this is at-least-once behavior, not exactly-once. BIEU-02 owns execution/result
 reporting, NAM-04 owns result validation/retry limits, and BIEU-03/BIEU-04 own ongoing
 worker liveness and failed-worker recovery. BIEU-03 heartbeat timeouts now determine
-worker health. Leader authorization and majority-committed dispatch are not yet implemented.
+worker health. Client/dispatcher role authorization is implemented; majority-committed
+dispatch is not. Exhausted pending tasks fail without another assignment RPC.
 
 Current assignment behavior:
 - scheduler sends `TaskAssignmentRequest`;
@@ -108,7 +117,10 @@ Implemented BIEU-01/02/03 behavior:
 
 Registration marks workers healthy initially; missed heartbeats lead to `SUSPECTED`
 then `UNAVAILABLE`. Only currently healthy workers appear in dispatcher listings.
-Leader authorization, replication, and automatic task recovery remain unimplemented.
+Workers still use one configured scheduler for registration, heartbeats, and results;
+NAM-05 does not redirect these RPCs. A leader different from that scheduler may have
+an empty worker registry. Worker leader routing, replication, and automatic task
+recovery remain unimplemented.
 See [BIEU-01](BIEU-01.md), [BIEU-02](BIEU-02.md), and [BIEU-03](BIEU-03.md).
 
 ### Scheduler <-> Scheduler

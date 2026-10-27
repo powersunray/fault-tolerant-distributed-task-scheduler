@@ -41,11 +41,11 @@ public class SchedulerServer {
         InMemoryTaskRepository repository = new InMemoryTaskRepository();
         WorkerLivenessConfig livenessConfig = WorkerLivenessConfig.from(System.getenv());
         WorkerRegistry workerRegistry = new WorkerRegistry(livenessConfig, Clock.systemUTC(), System::nanoTime);
+        CoordinationState coordination = new CoordinationState(config.nodeId());
         TaskDispatcher dispatcher = new TaskDispatcher(repository, workerRegistry,
                 Long.parseLong(System.getenv().getOrDefault("DISPATCH_INTERVAL_MS", "250")),
                 Long.parseLong(System.getenv().getOrDefault("ASSIGNMENT_TIMEOUT_MS", "2000")),
-                TaskRetryPolicy.from(System.getenv()));
-        CoordinationState coordination = new CoordinationState(config.nodeId());
+                TaskRetryPolicy.from(System.getenv()), LeaderAuthority.forNode(coordination));
 
         // An RPC must give up before the next heartbeat round and well before the next
         // election round starts.

@@ -11,6 +11,7 @@ import org.junit.jupiter.api.io.TempDir;
 import vn.edu.hcmut.distsys.proto.*;
 import vn.edu.hcmut.distsys.scheduler.ClientSchedulerServiceImpl;
 import vn.edu.hcmut.distsys.scheduler.TaskDispatcher;
+import vn.edu.hcmut.distsys.scheduler.coordination.CoordinationState;
 import vn.edu.hcmut.distsys.scheduler.WorkerSchedulerServiceImpl;
 import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
 import vn.edu.hcmut.distsys.scheduler.task.TaskState;
@@ -36,9 +37,11 @@ class WorkerProcessIT {
     void packagedWorkerRegistersExecutesAndReportsQueryableResults(boolean automaticDispatch) throws Exception {
         var registry = new WorkerRegistry(new WorkerLivenessConfig(1500, 2500, 100), Clock.systemUTC(), System::nanoTime);
         var tasks = new InMemoryTaskRepository();
+        var coordination = new CoordinationState("test-node");
+        assertTrue(coordination.becomeLeader(coordination.becomeCandidate().orElseThrow()));
         Server scheduler = ServerBuilder.forPort(0)
                 .addService(new WorkerSchedulerServiceImpl(registry, tasks))
-                .addService(new ClientSchedulerServiceImpl(tasks, new vn.edu.hcmut.distsys.scheduler.coordination.CoordinationState("test-node"))).build().start();
+                .addService(new ClientSchedulerServiceImpl(tasks, coordination)).build().start();
         int workerPort;
         try (var socket = new ServerSocket(0)) { workerPort = socket.getLocalPort(); }
         Path log = temporary.resolve("worker.log");

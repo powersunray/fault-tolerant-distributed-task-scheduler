@@ -69,7 +69,7 @@ Therefore:
 - task IDs are globally unique;
 - state updates carry monotonically ordered log indices;
 - task attempts carry attempt numbers;
-- repeated client submissions with the same task ID are deduplicated;
+- repeated client submissions use `client_request_id` for deduplication (currently process-local until HUY-04);
 - repeated/stale worker results are ignored safely.
 
 The execution model is therefore best described as:
@@ -282,7 +282,7 @@ Responsibilities:
 - query task status;
 - query current cluster status;
 - follow leader hints when contacting a follower;
-- retry a request using the same `taskId` if the response is lost.
+- retry a submission using the same `client_request_id` and payload if the response is lost.
 
 ### 7.2 Scheduler / Leader
 
@@ -333,9 +333,11 @@ Recommended initial task types:
 
 ### 8.1 Task identity
 
-Each client request must include a globally unique `taskId` (UUID recommended).
-
-A duplicate `SubmitTask` request with the same `taskId` must return the existing task instead of creating a new task.
+Each submission includes a globally unique `client_request_id` (UUID recommended).
+The scheduler generates the internal `task_id`. A duplicate key with the same
+payload returns the existing task within that scheduler's repository; conflicting
+payload reuse is rejected. Until HUY-04 replication exists, this idempotency is
+process-local and does not extend across leader changes or scheduler restarts.
 
 ### 8.2 Task states
 
@@ -692,10 +694,71 @@ service ClientSchedulerService {
 }
 ```
 
-Follower behavior for client RPC:
+NAM-05 implementation for `SubmitTask` and `GetTaskStatus`:
 
-- return `NOT_LEADER` status;
-- include known `leaderId` / leader address when available.
+- a follower/candidate returns gRPC `FAILED_PRECONDITION` with exact description `NOT_LEADER`;
+- if a leader is known, ASCII trailing metadata `leader-id` contains that scheduler ID; otherwise the trailer is absent;
+- no normal response or server-supplied host/port accompanies the error;
+- `LeaderRouting` in `common` defines the shared Java contract; `scheduler.proto` is unchanged;
+- the leader preserves input validation, process-local submission idempotency, and `NOT_FOUND` status-query behavior;
+- a successful submission reports the serving leader's own ID in `leader_id`.
+
+Status queries are leader-routed because followers have independent repositories;
+they must not return misleading local `NOT_FOUND`. The short role check and local
+repository access share the coordination monitor; no RPC response is sent while
+that monitor is held.
+
+### 13.1.1 Client endpoints and bounded retries (NAM-05)
+
+`SCHEDULER_ADDRESSES` is an ordered mapping encoded as
+`node-1@localhost:50051,node-2@localhost:50052,node-3@localhost:50053`, which is also
+the local-development default. IDs are nonblank and unique; hosts are nonblank
+hostnames/IPv4 addresses and ports are 1..65535. Entry/field whitespace is trimmed;
+malformed, duplicate, and empty entries are rejected. These are client-reachable
+addresses, independent of scheduler `PEER_LIST` and Docker-internal peer ports.
+
+`LeaderAwareTaskClient` owns one channel per configured endpoint. It caches a
+successful leader, prioritizes configured leader hints from trailing metadata,
+and probes remaining endpoints in configured order when hints are absent, unknown,
+stale, or unreachable. Each endpoint is tried at most once per fallback round.
+Only `NOT_LEADER`, `UNAVAILABLE`, and `DEADLINE_EXCEEDED` trigger retry; application
+errors such as `INVALID_ARGUMENT` or leader-side `NOT_FOUND` propagate immediately.
+
+Timing configuration (positive integer milliseconds, at most one day; blank values
+are invalid):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CLIENT_RPC_TIMEOUT_MS` | `1000` | Per-RPC deadline, capped by the remaining retry window |
+| `CLIENT_RETRY_TIMEOUT_MS` | `10000` | Total budget per submission/query; covers the default 1500–3000 ms election timeout |
+| `CLIENT_RETRY_BACKOFF_MS` | `200` | Delay after a complete fallback round |
+
+Every retry sends the same immutable request, including `client_request_id` and
+payload. Retry-window exhaustion returns `DEADLINE_EXCEEDED`. The same client
+instance can discover another leader without configuration changes; `close()`
+shuts down all channels. This provides client routing failover, not replicated
+task-state failover: an old leader's tasks may be absent on the new leader, and a
+request accepted before a lost response/leader crash may be recreated on a new
+leader despite reusing its idempotency key. HUY-04 must supply replicated state
+and cluster-wide deduplication; NAM-05 does neither.
+
+### 13.1.2 Dispatcher authority and integration limits (NAM-05)
+
+Production dispatch uses the shared `CoordinationState` through `LeaderAuthority`.
+Followers/candidates do not claim, increment attempts, send assignments, or fail
+exhausted tasks. Short exhaustion/claim operations share the role monitor so
+step-down cannot interleave with those mutations. The dispatcher rechecks authority
+before delivery and conditionally requeues an unchanged claim if step-down is
+observed. No network call holds the coordination monitor. A role change after the
+final check can still race delivery: worker assignments have no term fencing yet.
+No quorum-loss step-down, replicated log, or majority commit is introduced.
+
+Workers remain configured for one `SCHEDULER_HOST`/`SCHEDULER_PORT` (Compose uses
+`scheduler-1`). Their registration, heartbeat, and result RPC behavior is unchanged.
+The elected leader may have no worker entries if workers registered elsewhere;
+results also remain tied to that configured scheduler. Worker leader-aware routing,
+registry replication, and automatic failed-worker recovery are separate integration
+work. NAM-05 does not make worker RPCs leader-aware or recover old-leader tasks.
 
 ### 13.2 CoordinationService
 
@@ -800,7 +863,10 @@ A task may have multiple physical execution attempts, but only the current valid
 
 ### 15.5 Duplicate submission safety
 
-Submitting the same `taskId` more than once does not create multiple logical tasks.
+Submitting the same `client_request_id` and payload more than once to the same
+scheduler repository does not create multiple logical tasks. Cluster-wide
+deduplication across leader changes requires HUY-04 replicated state and is not
+provided by NAM-05 client retries alone.
 
 ### 15.6 Liveness under assumptions
 

@@ -9,6 +9,7 @@ import vn.edu.hcmut.distsys.proto.ClientSchedulerServiceGrpc;
 import vn.edu.hcmut.distsys.proto.SubmitTaskRequest;
 import vn.edu.hcmut.distsys.scheduler.ClientSchedulerServiceImpl;
 import vn.edu.hcmut.distsys.scheduler.TaskDispatcher;
+import vn.edu.hcmut.distsys.scheduler.coordination.CoordinationState;
 import vn.edu.hcmut.distsys.scheduler.task.TaskState;
 import vn.edu.hcmut.distsys.scheduler.WorkerSchedulerServiceImpl;
 import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
@@ -34,8 +35,10 @@ class WorkerLivenessProcessIT {
         var config = new WorkerLivenessConfig(1200, 2500, 50);
         var registry = new WorkerRegistry(config, Clock.systemUTC(), System::nanoTime);
         var tasks = new InMemoryTaskRepository();
+        var coordination = new CoordinationState("test-node");
+        assertTrue(coordination.becomeLeader(coordination.becomeCandidate().orElseThrow()));
         var server = ServerBuilder.forPort(0).addService(new WorkerSchedulerServiceImpl(registry, tasks))
-                .addService(new ClientSchedulerServiceImpl(tasks, new vn.edu.hcmut.distsys.scheduler.coordination.CoordinationState("test-node"))).build().start();
+                .addService(new ClientSchedulerServiceImpl(tasks, coordination)).build().start();
         var channel = ManagedChannelBuilder.forAddress("localhost", server.getPort()).usePlaintext().build();
         var processes = new ArrayList<Process>();
         try (var monitor = new WorkerLivenessMonitor(registry, config);

@@ -6,6 +6,20 @@
 
 ## What already works
 
+### BIEU-04/05 worker recovery and measurements
+
+Each leader dispatch cycle scans immutable `ASSIGNED`/`RUNNING` snapshots and
+conditionally requeues unchanged tasks of currently `UNAVAILABLE` workers.
+Role, health and task checks use coordination -> registry -> repository lock order.
+Heartbeat/re-registration before the health check cancels eligibility. Suspected
+or missing workers are skipped. Requeue retains the attempt; bounded dispatch
+assigns the next attempt or fails an exhausted task even without healthy workers.
+
+`WorkerRecoveryProcessIT` kills a real worker JVM during a task, checks completion
+elsewhere, rejects stale results, and verifies execution after restart. Measurements
+are written to `worker/target/worker-recovery-metrics.csv`. See [BIEU-04/05](BIEU-04.md).
+Implementation is local; CI and teammate review are still required before merge.
+
 ### BIEU-03 heartbeat and liveness
 
 Workers send periodic heartbeats on a separate thread, with per-RPC deadlines and
@@ -15,7 +29,7 @@ health. The shared registry exposes `lastSeenAt` and excludes expired workers fr
 `listHealthyWorkers()`. A background monitor and reads refresh liveness.
 
 See [BIEU-03](BIEU-03.md) for configurable intervals, exact timeout semantics, and
-packaged-process kill/restart tests. Detection does not yet trigger task recovery.
+packaged-process kill/restart tests. BIEU-04 consumes detection during leader dispatch.
 
 ### BIEU-02 execution and result reporting
 
@@ -26,7 +40,7 @@ Unknown/stale/duplicate results are rejected. Both successful output and failure
 diagnostics are stored and exposed in `Task.result` (new field 6).
 
 See [BIEU-02](BIEU-02.md) for payload syntax, queue limits, RPC retry behavior, shared
-protocol compatibility, and the NAM-03 integration contract. NAM-03 supplies automatic dispatch; failed-worker recovery remains unimplemented. Packaged-worker integration tests run during Maven verify.
+protocol compatibility, and the NAM-03 integration contract. NAM-03 supplies automatic dispatch and BIEU-04 supplies failed-worker recovery. Packaged-worker integration tests run during Maven verify.
 
 ### BIEU-01 worker registration and registry
 
@@ -38,7 +52,7 @@ address instead of creating another worker. Invalid registrations return
 
 NAM-03 injects the same registry and calls `listHealthyWorkers()` to obtain worker
 IDs, hosts, ports, status, and last-seen time. BIEU-03 adds heartbeat-based liveness
-and scheduler-restart re-registration. Recovery, leader checks, and replication
+and scheduler-restart re-registration. Worker RPC leader checks and replication
 remain future work.
 
 See [BIEU-01 configuration and integration guide](BIEU-01.md) for the API, runtime
@@ -175,7 +189,7 @@ Transport failure is ambiguous: the worker may have received the task even when
 its ACK is lost. Requeue/reassignment can cause duplicate physical execution;
 the design supports at-least-once execution, not exactly-once. BIEU-02 provides
 execution, result reporting, and basic stale/duplicate guards. BIEU-03 supplies
-worker failure detection; NAM-04 supplies retry limits. Failed-worker recovery remains BIEU-04 work.
+worker failure detection; NAM-04 supplies retry limits; BIEU-04 supplies failed-worker recovery.
 Client/dispatcher authority is implemented in NAM-05; replication and majority
 commit remain unimplemented. Worker RPC leader routing is not implemented.
 
@@ -211,8 +225,7 @@ and the current attempt/state captured by that same atomic decision. Worker-repo
 `requeueForRetry(observation)` is a conditional hook for BIEU-04: only an exact
 current `ASSIGNED` or `RUNNING` snapshot may return to `PENDING`. Progressed,
 already recovered, newer-attempt, and terminal snapshots cannot be overwritten by
-a delayed observer. BIEU-04 must still detect unavailable workers, identify their
-unfinished tasks, and invoke recovery; none of that automation is implemented here.
+a delayed observer. BIEU-04 now invokes this hook for tasks of unavailable workers.
 Subsequent bounded claims enforce the same retry policy.
 
 At-least-once physical execution remains possible after ambiguous delivery.
@@ -341,7 +354,6 @@ Read in this order:
 
 ## Not implemented yet
 
-- failed-worker recovery/reassignment (assignment-delivery requeue is implemented);
 - scheduler-state replication;
 - majority commit;
 - follower catch-up;

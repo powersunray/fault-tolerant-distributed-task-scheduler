@@ -105,6 +105,13 @@ public final class InMemoryTaskRepository {
                 .toList();
     }
 
+    /** Immutable recovery candidates; each snapshot must be checked again before mutation. */
+    public synchronized List<TaskRecord> listUnfinishedTasks() {
+        return tasks.values().stream()
+                .filter(task -> task.state() == TaskState.ASSIGNED || task.state() == TaskState.RUNNING)
+                .sorted(Comparator.comparing(TaskRecord::taskId)).toList();
+    }
+
     /**
      * Atomically checks current eligibility, increments the stored attempt, and assigns
      * ownership. A stale selection snapshot cannot claim a task already taken by another

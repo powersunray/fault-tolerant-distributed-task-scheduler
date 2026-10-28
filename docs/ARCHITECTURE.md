@@ -119,8 +119,11 @@ Registration marks workers healthy initially; missed heartbeats lead to `SUSPECT
 then `UNAVAILABLE`. Only currently healthy workers appear in dispatcher listings.
 Workers still use one configured scheduler for registration, heartbeats, and results;
 NAM-05 does not redirect these RPCs. A leader different from that scheduler may have
-an empty worker registry. Worker leader routing, replication, and automatic task
-recovery remain unimplemented.
+an empty worker registry. Worker leader routing and replication remain unimplemented.
+BIEU-04 scans unfinished tasks before each leader dispatch cycle and requeues
+unchanged tasks of currently unavailable workers. Role, health and task checks use
+coordination -> registry -> repository lock order; no network call holds these locks.
+Recovery assumes workers report to the scheduler that owns their tasks.
 See [BIEU-01](BIEU-01.md), [BIEU-02](BIEU-02.md), and [BIEU-03](BIEU-03.md).
 
 ### Scheduler <-> Scheduler

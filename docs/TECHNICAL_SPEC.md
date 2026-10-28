@@ -632,7 +632,7 @@ On node restart:
 
 ### 12.1 Worker crashes before task completion
 
-Expected behavior (automatic detection/recovery integration remains BIEU-04 work):
+Implemented BIEU-04 behavior:
 
 ```text
 Worker failure detected
@@ -644,7 +644,15 @@ Worker failure detected
 NAM-04 exposes `requeueForRetry(observation)` under the repository monitor. Only an
 exact current `ASSIGNED`/`RUNNING` snapshot is eligible. A delayed observation cannot
 overwrite a progressed, newer-assignment, already recovered, or terminal snapshot.
-This API does not scan workers, subscribe to liveness changes, or start recovery.
+BIEU-04 scans unfinished snapshots before each dispatch cycle and calls this hook
+only while leader and while the owner is still `UNAVAILABLE`. Lock order is
+coordination -> registry -> repository. Heartbeat/re-registration before the check
+prevents recovery. `SUSPECTED` and unknown workers are skipped. Recovery uses the
+existing `DISPATCH_INTERVAL_MS`; bounded in-flight assignment calls may delay scans.
+
+BIEU-05 measures real worker kill/restart using a fixed in-process leader. Worker
+leader routing, incarnation fencing and replicated recovery are not added. A worker
+restart before recovery may hide lost execution under the same ID. See `docs/BIEU-04.md`.
 
 ### 12.2 Result arrives after reassignment
 

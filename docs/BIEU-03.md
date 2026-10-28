@@ -55,7 +55,7 @@ killed worker without duplicating its entry.
 
 Manual Compose scenario: start the stack, stop worker-1, inspect scheduler liveness
 logs, verify worker-2/3 remain healthy, then start worker-1 again. Detection is timeout
-based suspicion. This does not requeue or reassign tasks; that is BIEU-04. A recent
+based suspicion. BIEU-04 now uses this liveness state to requeue unfinished tasks. A recent
 heartbeat does not prove that an individual task or executor is making progress.
 Leader-authorized worker RPCs and replication are still absent. Heartbeat re-registration
 restores the worker registry after scheduler restart, not lost in-memory task state.

@@ -141,6 +141,10 @@ Acceptance:
 **Target:** 31/10  
 **Depends on:** BIEU-03, NAM-03, NAM-04
 
+Implementation: BIEU-04 recovery and BIEU-05 process tests/measurements are prepared
+on the feature branch; see [BIEU-04/05](BIEU-04.md). CI and teammate review remain
+required before treating these tasks as merged/done.
+
 Deliverables:
 - identify tasks owned by failed worker;
 - requeue unfinished task;

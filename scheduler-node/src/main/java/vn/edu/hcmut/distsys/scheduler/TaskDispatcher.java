@@ -5,6 +5,7 @@ import vn.edu.hcmut.distsys.scheduler.task.TaskRecord;
 import vn.edu.hcmut.distsys.scheduler.task.TaskRetryPolicy;
 import vn.edu.hcmut.distsys.scheduler.worker.WorkerRecord;
 import vn.edu.hcmut.distsys.scheduler.worker.WorkerRegistry;
+import vn.edu.hcmut.distsys.scheduler.worker.WorkerStatus;
 
 import java.util.Objects;
 import java.util.concurrent.Executors;
@@ -107,6 +108,7 @@ public final class TaskDispatcher implements AutoCloseable {
             return;
         }
         try {
+            recoverUnavailableWorkers();
             for (TaskRecord pending : repository.listPendingTasks()) {
                 if (closed.get() || Thread.currentThread().isInterrupted() || !authority.isLeader()) {
                     break;
@@ -168,6 +170,26 @@ public final class TaskDispatcher implements AutoCloseable {
             }
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
+        }
+    }
+
+    /** Lock order: coordination -> registry -> repository. No network calls under these locks. */
+    private void recoverUnavailableWorkers() {
+        for (TaskRecord observation : repository.listUnfinishedTasks()) {
+            if (closed.get() || Thread.currentThread().isInterrupted()) return;
+            var recovered = authority.whileLeader(() -> {
+                // Serialize health recheck and requeue against heartbeat/re-registration.
+                synchronized (workers) {
+                    var worker = workers.findById(observation.assignedWorkerId());
+                    return worker.isPresent() && worker.get().status() == WorkerStatus.UNAVAILABLE
+                            && repository.requeueForRetry(observation);
+                }
+            });
+            if (recovered.isEmpty()) return;
+            if (recovered.get()) {
+                LOGGER.info("TASK_REQUEUED reason=WORKER_UNAVAILABLE taskId=" + observation.taskId()
+                        + " workerId=" + observation.assignedWorkerId() + " attempt=" + observation.attempt());
+            }
         }
     }
 

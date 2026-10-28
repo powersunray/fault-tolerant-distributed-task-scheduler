@@ -248,7 +248,7 @@ environment; explicitly blank/non-numeric, zero, negative, or overflowing values
 are rejected at startup. New tasks start at attempt `0`; assignment consumes the
 next attempt and requeue retains it. Exhausted pending tasks become `FAILED` with
 a diagnostic and no further assignment RPC. Worker-reported execution failures
-remain terminal; failed-worker recovery automation is still BIEU-04 work.
+remain terminal; BIEU-04 requeues unfinished tasks of unavailable workers.
 Stale/duplicate results return `accepted=false` and log `STALE_RESULT_IGNORED`.
 See [NAM-04 details](CURRENT_STATUS.md#nam-04-attempt-budget-and-stale-result-protection).
 

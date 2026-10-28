@@ -68,9 +68,11 @@ Observed run on 2026-10-28, Ubuntu WSL, OpenJDK 21.0.12.1, Maven 3.9.9:
 | Kill to detection | Kill to requeue | Kill to attempt 2 running | Kill to completion |
 |---:|---:|---:|---:|
 | 1616 ms | 1643 ms | 2822 ms | 6849 ms |
+| 1571 ms | 1592 ms | 2878 ms | 6925 ms |
 
 Test settings: suspect 800 ms, unavailable 1600 ms, worker heartbeat 100 ms,
-dispatcher 25 ms. These are one-run observations, not averages or SLAs.
+dispatcher 25 ms. Both the initial full verification and the targeted repeat
+passed. These are two individual observations, not averages or SLAs.
 
 ## Scope and limitations
 

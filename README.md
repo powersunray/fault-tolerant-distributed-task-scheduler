@@ -58,7 +58,8 @@ The repository currently provides:
 - GitHub Actions CI for Java 21 Maven verification;
 - PR template and contribution workflow.
 
-Task recovery, replicated task-state failover, and worker leader routing remain
+Worker-failure recovery and process tests are described in [BIEU-04/05](docs/BIEU-04.md).
+Replicated task-state failover and worker leader routing remain
 unfinished. Client failover does not preserve old-leader tasks or cross-leader
 idempotency. See `docs/CURRENT_STATUS.md` for implemented behavior and limitations.
 

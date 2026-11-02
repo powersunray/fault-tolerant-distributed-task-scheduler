@@ -141,6 +141,12 @@ Acceptance:
 **Target:** 31/10  
 **Depends on:** BIEU-03, NAM-03, NAM-04
 
+Implementation: BIEU-04 recovery and BIEU-05 tests/measurements are implemented and
+validated by CI, including deterministic and real-process recovery tests; see
+[BIEU-04/05](BIEU-04.md). Full three-scheduler Compose runtime recovery remains
+unverified and deferred to NAM-06 integration, together with automatic worker
+leader routing.
+
 Deliverables:
 - identify tasks owned by failed worker;
 - requeue unfinished task;

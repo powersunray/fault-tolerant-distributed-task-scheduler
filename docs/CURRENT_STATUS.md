@@ -2,7 +2,7 @@
 
 **Baseline:** repository setup and RPC smoke-test infrastructure complete.
 
-**Status:** NAM-01/02/03/04/05, BIEU-01/02/03, and HUY-01/02/03 implemented: task state, leader-routed client RPCs, leader-gated dispatch, attempt limits/stale-result protection, worker registration, execution, results, liveness, scheduler configuration, quorum leader election, and leader heartbeat.
+**Status:** NAM-01/02/03/04/05, BIEU-01/02/03/04/05, and HUY-01/02/03 implemented: task state, leader-routed client RPCs, leader-gated dispatch, attempt limits/stale-result protection, worker registration, execution, results, liveness, worker recovery and measurements, scheduler configuration, quorum leader election, and leader heartbeat.
 
 ## What already works
 
@@ -18,7 +18,10 @@ assigns the next attempt or fails an exhausted task even without healthy workers
 `WorkerRecoveryProcessIT` kills a real worker JVM during a task, checks completion
 elsewhere, rejects stale results, and verifies execution after restart. Measurements
 are written to `worker/target/worker-recovery-metrics.csv`. See [BIEU-04/05](BIEU-04.md).
-Implementation is local; CI and teammate review are still required before merge.
+Recovery is validated by CI through `mvn clean verify`, including deterministic
+`WorkerRecoveryTest` coverage and real-process `WorkerRecoveryProcessIT` scenarios.
+Full three-scheduler Compose runtime recovery remains unverified and deferred to
+NAM-06 integration, together with automatic worker leader routing.
 
 ### BIEU-03 heartbeat and liveness
 

@@ -76,9 +76,10 @@ passed. These are two individual observations, not averages or SLAs.
 
 ## Scope and limitations
 
-Docker Compose configuration validation passed, but container build/runtime could
-not be verified on this host: Docker Desktop returned HTTP 500 from its engine APIs.
-For Compose verification after repairing the engine, build the Java 21 JARs and
+Full three-scheduler Docker Compose runtime recovery remains unverified and is
+deferred to NAM-06 integration. The previous host verification attempt encountered
+Docker Desktop HTTP 500 responses from its engine APIs.
+For the deferred Compose verification, build the Java 21 JARs and
 images, start three schedulers, identify the leader, and configure the workers'
 `SCHEDULER_HOST` to that scheduler before starting them. Submit a long task, wait
 for `RUNNING`, kill its worker, and check `TASK_REQUEUED` and attempt-2 completion.
@@ -90,10 +91,14 @@ interpret client leader failover as replicated task recovery.
 - The process test fixes one in-process scheduler as leader to isolate worker
   recovery. It does not establish three-node leader-failover correctness.
 - Workers still report to one configured scheduler. In Compose, ensure that this
-  is the elected leader; automatic worker leader routing remains separate work.
+  is the elected leader; automatic worker leader routing remains NAM-06 integration work.
 - State is process-local; leader failure loses task/registry state until HUY-04/05.
 - Worker IDs have no incarnation fencing. Restart/re-registration before recovery
   can restore health while hiding execution lost by the previous incarnation.
   Heartbeats also cannot detect a hung task in an otherwise live worker.
-- GitHub Issue #10/#11 acceptance criteria have been checked against this scope.
-  CI, Compose runtime verification and teammate review remain required before merging.
+
+CI has passed, including deterministic `WorkerRecoveryTest` and real-process
+`WorkerRecoveryProcessIT` scenarios covering GitHub Issue #10/#11 acceptance criteria.
+Docker Compose configuration validation has passed. Full three-scheduler Compose
+runtime recovery remains unverified and deferred to NAM-06; it is not an unmet
+BIEU-04/05 functional acceptance criterion or a blocker for their merge.

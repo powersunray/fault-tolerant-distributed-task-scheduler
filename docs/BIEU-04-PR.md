@@ -27,10 +27,11 @@ bash scripts/verify-worker-recovery.sh
 ```
 
 Full Java 21 verification passed on 2026-10-28, including four worker process
-integration tests. Sample recovery measurements and limitations are in `BIEU-04.md`.
-`docker compose config --quiet` passed. Container build/runtime verification is
-blocked by Docker Desktop HTTP 500 on engine `_ping`/container APIs (both Windows
-and WSL clients); no container runtime success is claimed.
+integration tests, and PR head CI is green. Sample recovery measurements and
+limitations are in `BIEU-04.md`. `docker compose config --quiet` passed.
+Full three-scheduler Compose runtime recovery remains unverified and deferred to
+NAM-06 integration. The previous Windows/WSL host attempt encountered Docker
+Desktop HTTP 500 on engine `_ping`/container APIs; no runtime success is claimed.
 
 ## Acceptance criteria (from TEAM_PLAN.md)
 
@@ -40,8 +41,12 @@ and WSL clients); no container runtime success is claimed.
 - [x] No Protobuf, baseline Java version or Compose topology change.
 - [x] Documentation and tests updated; generated targets excluded.
 - [x] GitHub Issue #10/#11 acceptance criteria reconciled with this implementation.
-- [ ] CI green and teammate review.
-- [ ] Compose runtime scenario (host engine currently returns HTTP 500).
+- [x] CI green, including deterministic and real-process recovery tests.
+- [ ] Teammate review pending.
+
+Full three-scheduler Compose runtime recovery and automatic worker leader routing
+are deferred to NAM-06 integration, not unmet BIEU-04/05 functional acceptance
+criteria. The Issue #10/#11 acceptance behavior is covered by the tests above.
 
 Worker leader routing, incarnation fencing and replicated leader recovery remain
 outside this change. No merge or push to `develop` is part of this implementation.

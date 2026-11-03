@@ -105,16 +105,23 @@ public final class CoordinationState {
         return new HeartbeatDecision(accepted, currentTerm, newLeader);
     }
 
+    /** A vote decision where the log rule does not matter (a node with an empty log, or a test). */
+    public synchronized VoteDecision handleVoteRequest(long term, String candidateId) {
+        return handleVoteRequest(term, candidateId, true);
+    }
+
     /**
      * Decide a RequestVote from {@code candidateId} for {@code term}. At most one vote is
      * granted per term: the check and the recording of the vote happen under one lock.
+     * A higher term is adopted even if the vote is refused.
      *
-     * <p>The "candidate's log is at least as up-to-date" rule (spec 9.4) is added with the
-     * replicated log (HUY-04); until then every log is empty, so it always holds.
+     * @param candidateLogUpToDate whether the candidate's log is at least as up-to-date as
+     *        this node's (spec 9.4); the caller decides it while holding this monitor
      */
-    public synchronized VoteDecision handleVoteRequest(long term, String candidateId) {
+    public synchronized VoteDecision handleVoteRequest(long term, String candidateId, boolean candidateLogUpToDate) {
         observeTerm(term);
         boolean granted = term == currentTerm
+                && candidateLogUpToDate
                 && (votedFor == null || votedFor.equals(candidateId));
         if (granted) {
             votedFor = candidateId;

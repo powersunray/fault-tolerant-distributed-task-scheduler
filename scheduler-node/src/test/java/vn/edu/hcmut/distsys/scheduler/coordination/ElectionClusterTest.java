@@ -4,6 +4,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.RepetitionInfo;
 import org.junit.jupiter.api.Test;
+import vn.edu.hcmut.distsys.scheduler.replication.ReplicatedTaskLog;
+import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -138,8 +140,9 @@ class ElectionClusterTest {
                     .toList();
             ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
             CoordinationState state = new CoordinationState(id);
+            var log = new ReplicatedTaskLog(state, peers, new InMemoryTaskRepository(), timer, 2_000);
             ElectionManager election = new ElectionManager(
-                    state, peers, TIMEOUT_MIN_MS, TIMEOUT_MAX_MS, HEARTBEAT_MS,
+                    state, peers, log, TIMEOUT_MIN_MS, TIMEOUT_MAX_MS, HEARTBEAT_MS,
                     new Random(seed * 31 + i), timer,
                     (nodeId, term) -> {
                         leadersByTerm.computeIfAbsent(term, t -> ConcurrentHashMap.newKeySet()).add(nodeId);

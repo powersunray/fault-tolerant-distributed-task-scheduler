@@ -1,5 +1,7 @@
 package vn.edu.hcmut.distsys.scheduler;
 
+import vn.edu.hcmut.distsys.scheduler.replication.TaskCommands;
+import vn.edu.hcmut.distsys.scheduler.replication.TaskEventProposer;
 import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
 import vn.edu.hcmut.distsys.scheduler.task.TaskRecord;
 import vn.edu.hcmut.distsys.scheduler.task.TaskRetryPolicy;
@@ -8,6 +10,9 @@ import vn.edu.hcmut.distsys.scheduler.worker.WorkerRegistry;
 import vn.edu.hcmut.distsys.scheduler.worker.WorkerStatus;
 
 import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -17,15 +22,17 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
- * Single-threaded polling dispatcher over this scheduler's process-local repository.
+ * Single-threaded polling dispatcher over this scheduler's committed task state.
  * The repository is authoritative; a cycle snapshot is not a separate work queue.
  * Failed delivery is ambiguous and requeue permits at-least-once execution.
- * Runtime authority is checked for local mutations and again before network delivery;
- * term-fenced assignments and committed-event application remain HUY-04 work.
+ * Runtime authority is checked before each proposal and again before network delivery.
+ * An assignment is delivered only after it commits, so a new leader knows the attempt was
+ * consumed and cannot reuse its number. A cycle blocks on commit, never under a lock.
  */
 public final class TaskDispatcher implements AutoCloseable {
     private static final Logger LOGGER = Logger.getLogger(TaskDispatcher.class.getName());
     private final InMemoryTaskRepository repository;
+    private final TaskCommands commands;
     private final WorkerRegistry workers;
     private final AssignmentSender sender;
     private final TaskRetryPolicy retryPolicy;
@@ -51,11 +58,19 @@ public final class TaskDispatcher implements AutoCloseable {
         this(repository, workers, intervalMs, new GrpcTaskAssignmentClient(assignmentTimeoutMs), retryPolicy);
     }
 
-    /** Production entry point; use {@link LeaderAuthority#forNode} for atomic role/mutation checks. */
+    /** Lower-level entry point: mutations apply without a log. */
     public TaskDispatcher(InMemoryTaskRepository repository, WorkerRegistry workers,
                           long intervalMs, long assignmentTimeoutMs, TaskRetryPolicy retryPolicy,
                           LeaderAuthority authority) {
         this(repository, workers, intervalMs, new GrpcTaskAssignmentClient(assignmentTimeoutMs), retryPolicy, authority);
+    }
+
+    /** Production entry point; use {@link LeaderAuthority#forNode} for atomic role/mutation checks. */
+    public TaskDispatcher(InMemoryTaskRepository repository, TaskCommands commands, WorkerRegistry workers,
+                          long intervalMs, long assignmentTimeoutMs, TaskRetryPolicy retryPolicy,
+                          LeaderAuthority authority) {
+        this(repository, commands, workers, intervalMs, new GrpcTaskAssignmentClient(assignmentTimeoutMs),
+                retryPolicy, authority);
     }
 
     /** Compatibility/lower-level test helper; behaves as always-leader. */
@@ -72,10 +87,17 @@ public final class TaskDispatcher implements AutoCloseable {
 
     TaskDispatcher(InMemoryTaskRepository repository, WorkerRegistry workers,
                    long intervalMs, AssignmentSender sender, TaskRetryPolicy retryPolicy, LeaderAuthority authority) {
+        this(repository, new TaskCommands(repository, TaskEventProposer.local(repository)), workers,
+                intervalMs, sender, retryPolicy, authority);
+    }
+
+    TaskDispatcher(InMemoryTaskRepository repository, TaskCommands commands, WorkerRegistry workers,
+                   long intervalMs, AssignmentSender sender, TaskRetryPolicy retryPolicy, LeaderAuthority authority) {
         if (intervalMs <= 0) {
             throw new IllegalArgumentException("Dispatch interval must be positive");
         }
         this.repository = Objects.requireNonNull(repository, "repository");
+        this.commands = Objects.requireNonNull(commands, "commands");
         this.workers = Objects.requireNonNull(workers, "workers");
         this.sender = Objects.requireNonNull(sender, "sender");
         this.retryPolicy = Objects.requireNonNull(retryPolicy, "retryPolicy");
@@ -113,7 +135,8 @@ public final class TaskDispatcher implements AutoCloseable {
                 if (closed.get() || Thread.currentThread().isInterrupted() || !authority.isLeader()) {
                     break;
                 }
-                var exhausted = authority.whileLeader(() -> repository.failIfAttemptsExhausted(pending.taskId(), retryPolicy));
+                var exhausted = committed(authority.whileLeader(
+                        () -> commands.failIfAttemptsExhausted(pending.taskId(), retryPolicy)));
                 if (exhausted.isEmpty()) {
                     break;
                 }
@@ -126,7 +149,8 @@ public final class TaskDispatcher implements AutoCloseable {
                 }
                 int index = nextWorkerIndex % healthy.size();
                 WorkerRecord worker = healthy.get(index);
-                var claim = authority.whileLeader(() -> repository.claimPendingTask(pending.taskId(), worker.workerId(), retryPolicy));
+                var claim = committed(authority.whileLeader(
+                        () -> commands.claim(pending.taskId(), worker.workerId(), retryPolicy)));
                 if (claim.isEmpty()) {
                     break;
                 }
@@ -136,7 +160,7 @@ public final class TaskDispatcher implements AutoCloseable {
                 nextWorkerIndex = (index + 1) % healthy.size();
                 TaskRecord assignment = claim.get().get();
                 if (!authority.isLeader()) {
-                    repository.requeueAfterDeliveryFailure(assignment);
+                    committed(Optional.of(commands.requeue(assignment)));
                     break;
                 }
                 boolean accepted = false;
@@ -147,7 +171,7 @@ public final class TaskDispatcher implements AutoCloseable {
                             + ", attempt=" + assignment.attempt() + ", workerId=" + worker.workerId(), exception);
                 } finally {
                     if (!accepted) {
-                        repository.requeueAfterDeliveryFailure(assignment);
+                        committed(Optional.of(commands.requeue(assignment)));
                     }
                 }
             }
@@ -177,19 +201,40 @@ public final class TaskDispatcher implements AutoCloseable {
     private void recoverUnavailableWorkers() {
         for (TaskRecord observation : repository.listUnfinishedTasks()) {
             if (closed.get() || Thread.currentThread().isInterrupted()) return;
-            var recovered = authority.whileLeader(() -> {
-                // Serialize health recheck and requeue against heartbeat/re-registration.
+            var recovered = committed(authority.whileLeader(() -> {
+                // Serialize health recheck and proposal against heartbeat/re-registration.
                 synchronized (workers) {
                     var worker = workers.findById(observation.assignedWorkerId());
                     return worker.isPresent() && worker.get().status() == WorkerStatus.UNAVAILABLE
-                            && repository.requeueForRetry(observation);
+                            ? commands.requeue(observation)
+                            : CompletableFuture.completedFuture(false);
                 }
-            });
+            }));
             if (recovered.isEmpty()) return;
             if (recovered.get()) {
                 LOGGER.info("TASK_REQUEUED reason=WORKER_UNAVAILABLE taskId=" + observation.taskId()
                         + " workerId=" + observation.assignedWorkerId() + " attempt=" + observation.attempt());
             }
+        }
+    }
+
+    /**
+     * Waits outside every lock for a proposal made under authority. Empty if there was no
+     * authority or the outcome is unknown (lost leadership, no majority in time): the caller
+     * ends its cycle and the task is looked at again from committed state.
+     */
+    private <T> Optional<T> committed(Optional<CompletableFuture<T>> proposal) {
+        if (proposal.isEmpty()) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(proposal.get().get());
+        } catch (ExecutionException exception) {
+            LOGGER.log(Level.INFO, "Proposal not confirmed: " + exception.getCause());
+            return Optional.empty();
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            return Optional.empty();
         }
     }
 

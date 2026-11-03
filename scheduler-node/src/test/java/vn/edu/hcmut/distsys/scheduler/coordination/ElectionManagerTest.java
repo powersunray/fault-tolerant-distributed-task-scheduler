@@ -2,10 +2,15 @@ package vn.edu.hcmut.distsys.scheduler.coordination;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import vn.edu.hcmut.distsys.proto.SchedulerHeartbeatRequest;
-import vn.edu.hcmut.distsys.proto.SchedulerHeartbeatResponse;
+import vn.edu.hcmut.distsys.proto.AppendEntriesRequest;
+import vn.edu.hcmut.distsys.proto.AppendEntriesResponse;
+import vn.edu.hcmut.distsys.proto.LogEntry;
+import vn.edu.hcmut.distsys.proto.NoOpEvent;
+import vn.edu.hcmut.distsys.proto.TaskEvent;
 import vn.edu.hcmut.distsys.proto.VoteRequest;
 import vn.edu.hcmut.distsys.proto.VoteResponse;
+import vn.edu.hcmut.distsys.scheduler.replication.ReplicatedTaskLog;
+import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -155,10 +160,13 @@ class ElectionManagerTest {
         List<ScriptedPeer> peers = peers(2, ScriptedPeer::grant);
         startElection(peers).onElectionTimeout(); // wins term 1
 
-        SchedulerHeartbeatRequest expected =
-                SchedulerHeartbeatRequest.newBuilder().setLeaderId("node-1").setTerm(1).build();
         for (ScriptedPeer peer : peers) {
-            assertEquals(List.of(expected), peer.heartbeats);
+            assertEquals(1, peer.heartbeats.size());
+            AppendEntriesRequest request = peer.heartbeats.getFirst();
+            assertEquals("node-1", request.getLeaderId());
+            assertEquals(1, request.getTerm());
+            assertEquals(1, request.getEntriesCount(), "the election no-op");
+            assertTrue(request.getEntries(0).getEvent().hasNoOp());
         }
     }
 
@@ -174,8 +182,8 @@ class ElectionManagerTest {
     void followerAcceptsHeartbeatAndRecordsLeader() {
         ElectionManager manager = startElection(List.of());
 
-        SchedulerHeartbeatResponse response = manager.handleHeartbeat(
-                SchedulerHeartbeatRequest.newBuilder().setLeaderId("node-2").setTerm(3).build());
+        AppendEntriesResponse response = manager.handleAppendEntries(
+                AppendEntriesRequest.newBuilder().setLeaderId("node-2").setTerm(3).build());
 
         assertTrue(response.getAccepted());
         assertEquals(3, response.getCurrentTerm());
@@ -187,8 +195,8 @@ class ElectionManagerTest {
         ElectionManager manager = startElection(peers(2, ScriptedPeer::deny));
         manager.onElectionTimeout(); // candidate in term 1
 
-        assertTrue(manager.handleHeartbeat(
-                SchedulerHeartbeatRequest.newBuilder().setLeaderId("node-2").setTerm(1).build()).getAccepted());
+        assertTrue(manager.handleAppendEntries(
+                AppendEntriesRequest.newBuilder().setLeaderId("node-2").setTerm(1).build()).getAccepted());
         assertEquals(new CoordinationSnapshot(Role.FOLLOWER, 1, "node-1", "node-2"), state.snapshot());
     }
 
@@ -197,12 +205,62 @@ class ElectionManagerTest {
         ElectionManager manager = startElection(List.of());
         state.observeTerm(4);
 
-        SchedulerHeartbeatResponse response = manager.handleHeartbeat(
-                SchedulerHeartbeatRequest.newBuilder().setLeaderId("node-2").setTerm(3).build());
+        AppendEntriesResponse response = manager.handleAppendEntries(
+                AppendEntriesRequest.newBuilder().setLeaderId("node-2").setTerm(3).build());
 
         assertFalse(response.getAccepted());
         assertEquals(4, response.getCurrentTerm());
         assertEquals(null, state.snapshot().leaderId());
+    }
+
+    @Test
+    void voteIsRefusedToACandidateWithAnOlderLogButTheTermIsStillAdopted() {
+        ElectionManager manager = startElection(List.of());
+        fillLogWithTermTwoEntryAtIndexTwo(manager);
+
+        // Longer log of an older term loses: last term decides first.
+        VoteResponse olderTerm = manager.handleRequestVote(vote("node-3", 5, 1, 9));
+        assertFalse(olderTerm.getVoteGranted());
+        assertEquals(5, olderTerm.getCurrentTerm());
+        // Same last term but shorter loses.
+        assertFalse(manager.handleRequestVote(vote("node-3", 6, 2, 1)).getVoteGranted());
+    }
+
+    @Test
+    void voteIsGrantedToACandidateWithAnEqualOrNewerLog() {
+        ElectionManager manager = startElection(List.of());
+        fillLogWithTermTwoEntryAtIndexTwo(manager);
+
+        assertTrue(manager.handleRequestVote(vote("node-3", 5, 2, 2)).getVoteGranted());
+        // Shorter log of a newer term wins.
+        assertTrue(manager.handleRequestVote(vote("node-4", 6, 3, 1)).getVoteGranted());
+    }
+
+    @Test
+    void candidateAdvertisesItsLastLogPosition() {
+        List<ScriptedPeer> peers = peers(2, ScriptedPeer::deny);
+        ElectionManager manager = startElection(peers);
+        fillLogWithTermTwoEntryAtIndexTwo(manager);
+
+        manager.onElectionTimeout();
+
+        VoteRequest request = peers.getFirst().requests.getFirst();
+        assertEquals(2, request.getLastLogIndex());
+        assertEquals(2, request.getLastLogTerm());
+    }
+
+    private static void fillLogWithTermTwoEntryAtIndexTwo(ElectionManager manager) {
+        TaskEvent noOp = TaskEvent.newBuilder().setNoOp(NoOpEvent.getDefaultInstance()).build();
+        assertTrue(manager.handleAppendEntries(AppendEntriesRequest.newBuilder()
+                .setLeaderId("node-2").setTerm(2)
+                .addEntries(LogEntry.newBuilder().setIndex(1).setTerm(1).setEvent(noOp))
+                .addEntries(LogEntry.newBuilder().setIndex(2).setTerm(2).setEvent(noOp))
+                .build()).getAccepted());
+    }
+
+    private static VoteRequest vote(String candidate, long term, long lastLogTerm, long lastLogIndex) {
+        return VoteRequest.newBuilder().setCandidateId(candidate).setTerm(term)
+                .setLastLogTerm(lastLogTerm).setLastLogIndex(lastLogIndex).build();
     }
 
     private ElectionManager startElection(List<ScriptedPeer> peers) {
@@ -212,7 +270,9 @@ class ElectionManagerTest {
     }
 
     private ElectionManager newElection(List<ScriptedPeer> peers) {
-        election = new ElectionManager(state, new ArrayList<>(peers), NEVER_MS, NEVER_MS, NEVER_MS,
+        List<PeerClient> clients = new ArrayList<>(peers);
+        var log = new ReplicatedTaskLog(state, clients, new InMemoryTaskRepository(), Runnable::run, 1_000);
+        election = new ElectionManager(state, clients, log, NEVER_MS, NEVER_MS, NEVER_MS,
                 new Random(1), timer, (nodeId, term) -> electedTerms.add(term));
         return election;
     }
@@ -237,11 +297,11 @@ class ElectionManagerTest {
     private static final class ScriptedPeer implements PeerClient {
         private final String id;
         private final Function<VoteRequest, CompletableFuture<VoteResponse>> script;
-        private Function<SchedulerHeartbeatRequest, CompletableFuture<SchedulerHeartbeatResponse>> heartbeatScript =
-                request -> CompletableFuture.completedFuture(SchedulerHeartbeatResponse.newBuilder()
+        private Function<AppendEntriesRequest, CompletableFuture<AppendEntriesResponse>> heartbeatScript =
+                request -> CompletableFuture.completedFuture(AppendEntriesResponse.newBuilder()
                         .setAccepted(true).setCurrentTerm(request.getTerm()).build());
         final List<VoteRequest> requests = new ArrayList<>();
-        final List<SchedulerHeartbeatRequest> heartbeats = new ArrayList<>();
+        final List<AppendEntriesRequest> heartbeats = new ArrayList<>();
 
         ScriptedPeer(String id, Function<VoteRequest, CompletableFuture<VoteResponse>> script) {
             this.id = id;
@@ -249,13 +309,13 @@ class ElectionManagerTest {
         }
 
         ScriptedPeer answeringHeartbeatsWithTerm(long term) {
-            heartbeatScript = request -> CompletableFuture.completedFuture(SchedulerHeartbeatResponse.newBuilder()
+            heartbeatScript = request -> CompletableFuture.completedFuture(AppendEntriesResponse.newBuilder()
                     .setAccepted(false).setCurrentTerm(term).build());
             return this;
         }
 
         @Override
-        public CompletableFuture<SchedulerHeartbeatResponse> sendHeartbeat(SchedulerHeartbeatRequest request) {
+        public CompletableFuture<AppendEntriesResponse> appendEntries(AppendEntriesRequest request) {
             heartbeats.add(request);
             return heartbeatScript.apply(request);
         }

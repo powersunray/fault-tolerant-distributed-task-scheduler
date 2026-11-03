@@ -3,9 +3,9 @@ package vn.edu.hcmut.distsys.scheduler.coordination;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.stub.StreamObserver;
+import vn.edu.hcmut.distsys.proto.AppendEntriesRequest;
+import vn.edu.hcmut.distsys.proto.AppendEntriesResponse;
 import vn.edu.hcmut.distsys.proto.SchedulerCoordinationServiceGrpc;
-import vn.edu.hcmut.distsys.proto.SchedulerHeartbeatRequest;
-import vn.edu.hcmut.distsys.proto.SchedulerHeartbeatResponse;
 import vn.edu.hcmut.distsys.proto.VoteRequest;
 import vn.edu.hcmut.distsys.proto.VoteResponse;
 import vn.edu.hcmut.distsys.scheduler.config.PeerAddress;
@@ -43,9 +43,9 @@ public final class GrpcPeerClient implements PeerClient {
     }
 
     @Override
-    public CompletableFuture<SchedulerHeartbeatResponse> sendHeartbeat(SchedulerHeartbeatRequest request) {
-        FutureObserver<SchedulerHeartbeatResponse> observer = new FutureObserver<>();
-        stub.withDeadlineAfter(rpcTimeoutMs, TimeUnit.MILLISECONDS).sendHeartbeat(request, observer);
+    public CompletableFuture<AppendEntriesResponse> appendEntries(AppendEntriesRequest request) {
+        FutureObserver<AppendEntriesResponse> observer = new FutureObserver<>();
+        stub.withDeadlineAfter(rpcTimeoutMs, TimeUnit.MILLISECONDS).appendEntries(request, observer);
         return observer.result;
     }
 

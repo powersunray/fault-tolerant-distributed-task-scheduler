@@ -1,17 +1,14 @@
 package vn.edu.hcmut.distsys.scheduler;
 
 import io.grpc.stub.StreamObserver;
+import vn.edu.hcmut.distsys.proto.AppendEntriesRequest;
+import vn.edu.hcmut.distsys.proto.AppendEntriesResponse;
 import vn.edu.hcmut.distsys.proto.SchedulerCoordinationServiceGrpc;
-import vn.edu.hcmut.distsys.proto.SchedulerHeartbeatRequest;
-import vn.edu.hcmut.distsys.proto.SchedulerHeartbeatResponse;
 import vn.edu.hcmut.distsys.proto.VoteRequest;
 import vn.edu.hcmut.distsys.proto.VoteResponse;
 import vn.edu.hcmut.distsys.scheduler.coordination.ElectionManager;
 
-/**
- * Scheduler-to-scheduler RPCs. RequestVote (HUY-02) and SendHeartbeat (HUY-03) are
- * implemented; ReplicateTaskState still returns UNIMPLEMENTED until HUY-04.
- */
+/** Scheduler-to-scheduler RPCs: RequestVote, and AppendEntries for replication and heartbeat. */
 public class SchedulerCoordinationServiceImpl
         extends SchedulerCoordinationServiceGrpc.SchedulerCoordinationServiceImplBase {
 
@@ -28,10 +25,10 @@ public class SchedulerCoordinationServiceImpl
     }
 
     @Override
-    public void sendHeartbeat(
-            SchedulerHeartbeatRequest request,
-            StreamObserver<SchedulerHeartbeatResponse> responseObserver) {
-        responseObserver.onNext(election.handleHeartbeat(request));
+    public void appendEntries(
+            AppendEntriesRequest request,
+            StreamObserver<AppendEntriesResponse> responseObserver) {
+        responseObserver.onNext(election.handleAppendEntries(request));
         responseObserver.onCompleted();
     }
 }

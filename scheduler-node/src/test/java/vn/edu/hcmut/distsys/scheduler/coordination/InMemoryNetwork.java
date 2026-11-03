@@ -1,7 +1,7 @@
 package vn.edu.hcmut.distsys.scheduler.coordination;
 
-import vn.edu.hcmut.distsys.proto.SchedulerHeartbeatRequest;
-import vn.edu.hcmut.distsys.proto.SchedulerHeartbeatResponse;
+import vn.edu.hcmut.distsys.proto.AppendEntriesRequest;
+import vn.edu.hcmut.distsys.proto.AppendEntriesResponse;
 import vn.edu.hcmut.distsys.proto.VoteRequest;
 import vn.edu.hcmut.distsys.proto.VoteResponse;
 
@@ -18,25 +18,25 @@ import java.util.function.Function;
  * asynchronously on another thread, like real RPCs. A disconnected node neither sends nor
  * receives: its calls fail, as a timed-out RPC would.
  */
-final class InMemoryNetwork implements AutoCloseable {
+public final class InMemoryNetwork implements AutoCloseable {
 
     private final Map<String, ElectionManager> nodes = new ConcurrentHashMap<>();
     private final Set<String> disconnected = ConcurrentHashMap.newKeySet();
     private final ExecutorService delivery = Executors.newCachedThreadPool();
 
-    void register(String nodeId, ElectionManager election) {
+    public void register(String nodeId, ElectionManager election) {
         nodes.put(nodeId, election);
     }
 
-    void disconnect(String nodeId) {
+    public void disconnect(String nodeId) {
         disconnected.add(nodeId);
     }
 
-    void reconnect(String nodeId) {
+    public void reconnect(String nodeId) {
         disconnected.remove(nodeId);
     }
 
-    PeerClient client(String from, String to) {
+    public PeerClient client(String from, String to) {
         return new PeerClient() {
             @Override
             public String peerId() {
@@ -49,8 +49,8 @@ final class InMemoryNetwork implements AutoCloseable {
             }
 
             @Override
-            public CompletableFuture<SchedulerHeartbeatResponse> sendHeartbeat(SchedulerHeartbeatRequest request) {
-                return deliver(from, to, target -> target.handleHeartbeat(request));
+            public CompletableFuture<AppendEntriesResponse> appendEntries(AppendEntriesRequest request) {
+                return deliver(from, to, target -> target.handleAppendEntries(request));
             }
 
             @Override

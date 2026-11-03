@@ -62,8 +62,8 @@ Current NAM-02 behavior:
 The server injects one shared in-memory repository into the service. These are
 process-local operations. The client maps leader hints through its configured
 `SCHEDULER_ADDRESSES`, retries within finite deadlines, and can discover a new
-leader using the same client instance. Replication and majority commit are not yet
-implemented; a new leader does not inherit the old repository or idempotency keys.
+leader using the same client instance. Committed tasks and idempotency keys reach the
+new leader through the replicated log (`docs/TECHNICAL_SPEC.md` section 10.5).
 
 ### Scheduler -> Worker
 
@@ -78,8 +78,9 @@ Repository state is authoritative; there is no independent pending queue.
 NAM-05 gates runtime exhaustion/claim mutations under the local coordination role
 lock and rechecks leadership before delivery. Followers/candidates do no new work.
 An unchanged claim is compensated if step-down is observed before delivery; the
-network call itself remains outside the lock. A final-check/role-change race remains
-until term-fenced assignment/replication integration in HUY-04.
+network call itself remains outside the lock. An assignment is delivered only after
+it commits. Assignments are not term-fenced at the worker, so a final-check/role-change
+race remains; its delivered attempt is committed and a stale result is rejected by attempt.
 
 The assignment client uses the worker's advertised host/port, a finite RPC deadline,
 and a channel closed after each call. An ACK with `accepted=true` leaves `ASSIGNED`.

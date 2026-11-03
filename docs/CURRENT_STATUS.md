@@ -2,9 +2,17 @@
 
 **Baseline:** repository setup and RPC smoke-test infrastructure complete.
 
-**Status:** NAM-01/02/03/04/05, BIEU-01/02/03/04/05, and HUY-01/02/03 implemented: task state, leader-routed client RPCs, leader-gated dispatch, attempt limits/stale-result protection, worker registration, execution, results, liveness, worker recovery and measurements, scheduler configuration, quorum leader election, and leader heartbeat.
+**Status:** NAM-01/02/03/04/05, BIEU-01/02/03/04/05, and HUY-01/02/03/04 implemented: task state, leader-routed client RPCs, leader-gated dispatch, attempt limits/stale-result protection, worker registration, execution, results, liveness, worker recovery and measurements, scheduler configuration, quorum leader election, leader heartbeat, and the replicated scheduler-state log with majority commit.
 
 ## What already works
+
+### HUY-04 replicated scheduler-state log
+
+Task state changes only by applying committed log entries, in order, on every scheduler (`ReplicatedTaskLog`, `TaskCommands`, `TaskEventApplier`). Events carry settled values and a condition, so replay is deterministic and racing decisions resolve the same way on every node. An entry commits on a majority, and only through an entry of the leader's current term. `SubmitTask` and worker reports answer after commit, and an assignment is delivered only after it commits. `AppendEntries` replaces the scheduler `SendHeartbeat`, and votes apply the "log at least as up-to-date" rule. See `docs/TECHNICAL_SPEC.md` sections 10.5-10.6.
+
+Tests cover follower append validation, majority commit, the current-term commit rule, overwritten proposals, the vote rule, and in-process three-node runs: a task surviving leader failure, a cut-off leader unable to commit, follower catch-up, and racing events. Verified by hand with three real JVMs over gRPC: a committed task survived two successive `kill -9`s of the leader, a retry returned the same task ID, and a restarted node caught up. The three-scheduler Compose stack with workers was not exercised.
+
+Limits: nothing is persisted, so losing a majority at once loses committed state (section 10.6). Workers still report to `SCHEDULER_HOST`: if that node is not leader, their reports get `UNAVAILABLE` and retry until NAM-06 adds worker leader routing. Recovery of tasks an old leader assigned is HUY-05.
 
 ### BIEU-04/05 worker recovery and measurements
 
@@ -92,9 +100,9 @@ throw `IllegalStateException`. There is no unrestricted overwrite/save method.
 NAM-02 adds a separate atomic create-or-get operation for client idempotency.
 
 An injectable `Clock` supplies descriptive creation/update timestamps. Repository
-operations provide process-local atomicity only, with no leader authorization,
-replication, or majority commit. HUY-04 must apply committed events through the
-state model and extend timestamp/event handling as needed for deterministic replay.
+operations provide process-local atomicity only, with no leader authorization.
+In a running scheduler only HUY-04's log writes to the repository, applying committed
+events with the timestamps the leader settled, so replay is deterministic.
 
 Task identity uses client-supplied `client_request_id` and scheduler-generated
 internal task IDs. Both identifiers are preserved. The recovery/error edges above
@@ -139,9 +147,9 @@ NAM-05 routes both client RPCs to the leader. A successful `SubmitTask` response
 reports that leader's own ID. Followers/candidates return the shared `NOT_LEADER`
 error described below, including on status queries, so their local repositories
 cannot produce a misleading `NOT_FOUND`. Validation, idempotency, and `NOT_FOUND`
-behavior are preserved once the request reaches a leader. Idempotency is process-local
-and lasts only for the lifetime of the in-memory repository; replication,
-persistence, and majority commit are absent.
+behavior are preserved once the request reaches a leader. With HUY-04 the idempotency
+index is replicated state and survives leader failure, but it is not persisted
+(`docs/TECHNICAL_SPEC.md` section 10.6).
 
 The client CLI still submits a fixed request ID/payload; its scheduler endpoints
 are configurable and leader discovery is automatic.
@@ -194,7 +202,7 @@ the design supports at-least-once execution, not exactly-once. BIEU-02 provides
 execution, result reporting, and basic stale/duplicate guards. BIEU-03 supplies
 worker failure detection; NAM-04 supplies retry limits; BIEU-04 supplies failed-worker recovery.
 Client/dispatcher authority is implemented in NAM-05; replication and majority
-commit remain unimplemented. Worker RPC leader routing is not implemented.
+commit in HUY-04. Worker RPC leader routing is not implemented.
 
 Tests cover claims/concurrency, round-robin selection, failure compensation,
 lifecycle/delay, real gRPC acceptance/rejection/errors/deadlines, channel cleanup,
@@ -276,13 +284,10 @@ claim if authority is observed lost. The same running dispatcher responds to rol
 changes without restart. Network RPCs never run under the coordination monitor.
 Lower-level dispatcher constructors without authority remain test helpers.
 
-Pre-HUY-04 limits: a role change can still occur after the final delivery check;
+Remaining limits: a role change can still occur after the final delivery check;
 worker assignments are not term-fenced. An isolated old leader retains its role
-until it observes a higher term. No quorum-loss step-down or majority commit is
-introduced. Task repositories and idempotency remain process-local: an accepted
-task need not exist on a new leader, and a lost response followed by leader failure
-can create a second logical task when the same key is retried on that new leader.
-Client failover does not imply task-state failover.
+until it observes a higher term, with no quorum-loss step-down, but it cannot commit.
+Since HUY-04, committed tasks and idempotency keys reach a new leader through the log.
 
 Workers still register, heartbeat, and report results to their single configured
 `SCHEDULER_HOST`/`SCHEDULER_PORT` (Compose uses `scheduler-1`). Their RPC behavior is
@@ -316,11 +321,11 @@ use the BIEU-02 integration test for the complete execution path.
 
 Scheduler nodes elect a leader with a Raft-inspired quorum election over the `RequestVote` RPC (`ElectionManager`, `SchedulerCoordinationServiceImpl`): randomized election timeout, term increment and self-vote, one vote per term, majority of the 3-node cluster. A node answers `SubmitTask` with the leader it currently knows (empty during an election).
 
-The leader sends `SendHeartbeat` to every peer immediately after winning and then every `HEARTBEAT_INTERVAL_MS` (default 500 ms). Followers that accept a heartbeat restart their election timer, so leadership stays stable while the leader is healthy. When the leader stops (crash or network cut), a follower times out (leader suspected), and the majority elects a new leader in a higher term. A returning old leader steps down on the first higher-term message.
+The leader sends `AppendEntries` to every peer immediately after winning and then every `HEARTBEAT_INTERVAL_MS` (default 500 ms). Followers that accept a heartbeat restart their election timer, so leadership stays stable while the leader is healthy. When the leader stops (crash or network cut), a follower times out (leader suspected), and the majority elects a new leader in a higher term. A returning old leader steps down on the first higher-term message.
 
 Heartbeat-loop startup and cancellation are term-scoped: delayed startup or an old tick cannot cancel a newer term's loop. Deterministic interleaving tests cover both cases.
 
-Tests cover each rule plus in-process three-node runs: stable leadership, killing the leader (repeated), a reconnecting old leader, an isolated node, and a cluster without a majority; each run checks at most one leader per term. The "log at least as up-to-date" voting rule is deferred to HUY-04 (no log exists yet). A leader cut off from the majority keeps its role until it sees a higher term (no quorum-loss step-down).
+Tests cover each rule plus in-process three-node runs: stable leadership, killing the leader (repeated), a reconnecting old leader, an isolated node, and a cluster without a majority; each run checks at most one leader per term. A leader cut off from the majority keeps its role until it sees a higher term (no quorum-loss step-down).
 
 Interaction with NAM-03: each node starts a dispatcher with its local repository, but NAM-05 permits new dispatch work only while that node is leader. Workers still register with `scheduler-1` (`SCHEDULER_HOST`), which may not be the leader; NAM-05 does not make workers leader-aware.
 
@@ -357,7 +362,6 @@ Read in this order:
 
 ## Not implemented yet
 
-- scheduler-state replication;
 - majority commit;
 - follower catch-up;
 - worker leader routing and worker-registry/state replication;

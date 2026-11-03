@@ -1,7 +1,7 @@
 package vn.edu.hcmut.distsys.scheduler.coordination;
 
-import vn.edu.hcmut.distsys.proto.SchedulerHeartbeatRequest;
-import vn.edu.hcmut.distsys.proto.SchedulerHeartbeatResponse;
+import vn.edu.hcmut.distsys.proto.AppendEntriesRequest;
+import vn.edu.hcmut.distsys.proto.AppendEntriesResponse;
 import vn.edu.hcmut.distsys.proto.VoteRequest;
 import vn.edu.hcmut.distsys.proto.VoteResponse;
 
@@ -23,11 +23,11 @@ import java.util.concurrent.TimeUnit;
  * as a set of voter IDs per election, so a repeated response can never count twice; a
  * majority of the full cluster makes the node leader if it is still candidate in that term.
  *
- * <p>A leader sends heartbeats to every peer immediately and then every heartbeat interval.
- * A follower that accepts a heartbeat restarts its election timer, so it only starts an
- * election when heartbeats stop (leader suspected failed). Any request or response carrying
- * a higher term makes the node step down; a stepped-down leader stops sending heartbeats on
- * its next tick.
+ * <p>A leader runs a replication round to every peer immediately and then every heartbeat
+ * interval; a round with nothing to send is the heartbeat. A follower that accepts AppendEntries
+ * restarts its election timer, so it only starts an election when they stop (leader suspected
+ * failed). Any request or response carrying a higher term makes the node step down; a
+ * stepped-down leader stops its rounds on its next tick.
  *
  * <p>Locking: all state changes go through {@link CoordinationState}, whose lock is held
  * only for the duration of one transition. RPCs are sent and answered outside that lock.
@@ -43,6 +43,7 @@ public final class ElectionManager {
 
     private final CoordinationState state;
     private final List<PeerClient> peers;
+    private final LogReplication replication;
     private final int electionTimeoutMinMs;
     private final int electionTimeoutMaxMs;
     private final int heartbeatIntervalMs;
@@ -59,6 +60,7 @@ public final class ElectionManager {
     public ElectionManager(
             CoordinationState state,
             List<PeerClient> peers,
+            LogReplication replication,
             int electionTimeoutMinMs,
             int electionTimeoutMaxMs,
             int heartbeatIntervalMs,
@@ -67,6 +69,7 @@ public final class ElectionManager {
             LeadershipListener listener) {
         this.state = Objects.requireNonNull(state, "state");
         this.peers = List.copyOf(peers);
+        this.replication = Objects.requireNonNull(replication, "replication");
         this.electionTimeoutMinMs = electionTimeoutMinMs;
         this.electionTimeoutMaxMs = electionTimeoutMaxMs;
         this.heartbeatIntervalMs = heartbeatIntervalMs;
@@ -120,7 +123,10 @@ public final class ElectionManager {
 
     /** Server side of RequestVote. */
     public VoteResponse handleRequestVote(VoteRequest request) {
-        VoteDecision decision = state.handleVoteRequest(request.getTerm(), request.getCandidateId());
+        VoteDecision decision;
+        synchronized (state) {
+            decision = state.handleVoteRequest(request.getTerm(), request.getCandidateId(), isUpToDate(request));
+        }
         if (decision.granted()) {
             // A node that just voted should give that candidate time to win before
             // starting its own election.
@@ -132,9 +138,27 @@ public final class ElectionManager {
                 .build();
     }
 
-    /** Server side of SendHeartbeat. */
-    public SchedulerHeartbeatResponse handleHeartbeat(SchedulerHeartbeatRequest request) {
-        HeartbeatDecision decision = state.handleHeartbeat(request.getTerm(), request.getLeaderId());
+    /** Compare last terms first; only equal terms fall back to length (spec 9.4). */
+    private boolean isUpToDate(VoteRequest request) {
+        long lastTerm = replication.lastLogTerm();
+        return request.getLastLogTerm() != lastTerm
+                ? request.getLastLogTerm() > lastTerm
+                : request.getLastLogIndex() >= replication.lastLogIndex();
+    }
+
+    /**
+     * Server side of AppendEntries. Accepting the leader and changing the log are one step, so
+     * this node cannot vote in a newer term between them and then acknowledge the older leader.
+     */
+    public AppendEntriesResponse handleAppendEntries(AppendEntriesRequest request) {
+        HeartbeatDecision decision;
+        boolean appended;
+        long lastLogIndex;
+        synchronized (state) {
+            decision = state.handleHeartbeat(request.getTerm(), request.getLeaderId());
+            appended = decision.accepted() && replication.appendFromLeader(request);
+            lastLogIndex = replication.lastLogIndex();
+        }
         if (decision.accepted()) {
             resetElectionTimer(); // the leader is alive: postpone our own election
             if (decision.newLeader()) {
@@ -142,9 +166,10 @@ public final class ElectionManager {
                         + request.getLeaderId() + " for term " + decision.currentTerm());
             }
         }
-        return SchedulerHeartbeatResponse.newBuilder()
-                .setAccepted(decision.accepted())
+        return AppendEntriesResponse.newBuilder()
+                .setAccepted(appended)
                 .setCurrentTerm(decision.currentTerm())
+                .setLastLogIndex(lastLogIndex)
                 .build();
     }
 
@@ -173,10 +198,15 @@ public final class ElectionManager {
             becomeLeaderIfStillCandidate(term, votes);
             return;
         }
-        VoteRequest request = VoteRequest.newBuilder()
-                .setCandidateId(state.nodeId())
-                .setTerm(term)
-                .build();
+        VoteRequest request;
+        synchronized (state) {
+            request = VoteRequest.newBuilder()
+                    .setCandidateId(state.nodeId())
+                    .setTerm(term)
+                    .setLastLogIndex(replication.lastLogIndex())
+                    .setLastLogTerm(replication.lastLogTerm())
+                    .build();
+        }
         for (PeerClient peer : peers) {
             peer.requestVote(request).whenComplete((response, error) -> {
                 if (error != null) {
@@ -203,7 +233,15 @@ public final class ElectionManager {
     }
 
     private void becomeLeaderIfStillCandidate(long term, Set<String> votes) {
-        if (state.becomeLeader(term)) {
+        boolean won;
+        synchronized (state) {
+            // One step, so no mutation can see a leader whose log state is not set up yet.
+            won = state.becomeLeader(term);
+            if (won) {
+                replication.onElected(term);
+            }
+        }
+        if (won) {
             System.out.println("[Election] " + state.nodeId() + " became LEADER for term " + term
                     + " with votes from " + votes);
             startHeartbeats(term);
@@ -248,22 +286,8 @@ public final class ElectionManager {
         }
     }
 
-    /** One heartbeat round to every peer. Package-private so tests can trigger it. */
+    /** One replication round to every peer. Package-private so tests can trigger it. */
     void sendHeartbeats(long term) {
-        SchedulerHeartbeatRequest request = SchedulerHeartbeatRequest.newBuilder()
-                .setLeaderId(state.nodeId())
-                .setTerm(term)
-                .build();
-        for (PeerClient peer : peers) {
-            peer.sendHeartbeat(request).whenComplete((response, error) -> {
-                if (error != null) {
-                    return; // no answer in time: peer suspected unreachable, keep sending
-                }
-                if (state.observeTerm(response.getCurrentTerm())) {
-                    System.out.println("[Heartbeat] " + state.nodeId() + " stepped down: "
-                            + peer.peerId() + " is in term " + response.getCurrentTerm());
-                }
-            });
-        }
+        replication.replicate(term);
     }
 }

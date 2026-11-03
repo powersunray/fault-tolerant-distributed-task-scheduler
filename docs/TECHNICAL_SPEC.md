@@ -464,17 +464,17 @@ Known limitation — persistence: `currentTerm` and `votedFor` are kept in memor
 
 Implementation (`ElectionManager`, HUY-02 and HUY-03): all eight steps are implemented. Details:
 
-- the election timer is re-armed with a new random delay in `[ELECTION_TIMEOUT_MIN_MS, ELECTION_TIMEOUT_MAX_MS]` whenever an election starts, whenever the node grants a vote, and whenever it accepts a leader heartbeat; a timeout on a leader is ignored;
+- the election timer is re-armed with a new random delay in `[ELECTION_TIMEOUT_MIN_MS, ELECTION_TIMEOUT_MAX_MS]` whenever an election starts, whenever the node grants a vote, and whenever it accepts `AppendEntries` from a leader; a timeout on a leader is ignored;
 - votes for one election are collected as a set of voter IDs, so a repeated response is counted once; majority = `(cluster size / 2) + 1` with cluster size = peers + 1;
 - leadership is taken only if the node is still candidate in the election's term (`becomeLeader(term)`), so votes arriving after a newer term was seen are ignored;
-- a new leader sends a heartbeat round immediately and then every `HEARTBEAT_INTERVAL_MS`, using the existing `SendHeartbeat` RPC (`leader_id`, `term`); each round first checks that the node is still leader of that term and otherwise stops the loop;
+- a new leader runs an `AppendEntries` round immediately and then every `HEARTBEAT_INTERVAL_MS`; a request with no entries is the heartbeat, and each round first checks that the node is still leader of that term and otherwise stops the loop;
 - a heartbeat with an older term is rejected and answered with the receiver's term; a heartbeat with an equal or newer term makes the receiver a follower of the sender (a candidate of the same term keeps its self-vote);
 - any request or response carrying a higher term makes the node adopt it and step down, including a leader receiving a heartbeat reply from a node that has moved on;
 - coordination RPCs carry a deadline of `min(HEARTBEAT_INTERVAL_MS, ELECTION_TIMEOUT_MIN_MS / 2)`; an unanswered request counts as no vote or no acknowledgement (peer suspected unreachable).
 
 Right after startup, two nodes can time out within milliseconds of each other and run back-to-back elections before the first leader's heartbeat arrives; this is normal and settles within one election timeout.
 
-`SendHeartbeat` is used instead of the unified `AppendEntries` of section 13.2 because it needs no protocol change. Replication (HUY-04) may fold heartbeats into a replication RPC carrying `prevLogIndex`/`prevLogTerm`/`leaderCommit`.
+HUY-03 first used a separate `SendHeartbeat` RPC. HUY-04 folded it into `AppendEntries` (section 13.2), so a heartbeat also carries `prev_log_index`, `prev_log_term` and `leader_commit`.
 
 ### 9.4 Voting rule
 
@@ -484,7 +484,7 @@ A vote is granted only if:
 - receiver has not already voted for another node in that term;
 - candidate's replicated log is at least as up-to-date as the receiver's log.
 
-Implementation note: the first two conditions are implemented in `CoordinationState.handleVoteRequest`. The log condition is deferred to the replicated log (HUY-04): until then every node's log is empty, so it always holds. Implementing it requires adding `last_log_index` and `last_log_term` to `VoteRequest` in `scheduler.proto` (new field numbers, coordinated with the team).
+Implementation: `ElectionManager.handleRequestVote` compares the candidate's `last_log_term` and `last_log_index` with this node's log (last term first, then length) and passes the answer to `CoordinationState.handleVoteRequest`, all under the coordination monitor. A higher term in the request is adopted even if the vote is refused.
 
 ### 9.5 Default timing configuration
 
@@ -512,6 +512,7 @@ Each scheduler node reads its configuration from environment variables at startu
 | `HEARTBEAT_INTERVAL_MS` | no | `500` | positive integer |
 | `ELECTION_TIMEOUT_MIN_MS` | no | `1500` | positive integer |
 | `ELECTION_TIMEOUT_MAX_MS` | no | `3000` | positive integer |
+| `COMMIT_TIMEOUT_MS` | no | `3000` | positive integer |
 
 Example for `node-1` in a 3-node cluster:
 
@@ -593,6 +594,33 @@ Snapshotting is not required in the core scope.
 ### 10.4 Why majority commit is required
 
 A scheduler-state transition must not be treated as durable merely because the old leader observed it locally. Replicating to a majority makes it possible for the next valid leader to recover committed scheduler state from the surviving quorum.
+
+### 10.5 Implementation (HUY-04)
+
+`ReplicatedTaskLog` in `scheduler-node` implements sections 10.1-10.3. Every scheduler-state change follows one path: `TaskCommands` builds an event, `ReplicatedTaskLog.propose` appends it, and the repository changes only when the entry commits and `TaskEventApplier` applies it.
+
+**Events are settled and conditional.** The leader decides every generated value before appending (task ID, timestamp, attempt number), so applying an entry on any node gives the same result. Each event carries the condition under which it takes effect, for example `TaskRequeuedEvent` applies only if the task still has the expected status, worker and attempt. Two decisions made from the same view therefore cannot both win: the first in the log takes effect and the second has no effect, on every node. A rejected event still occupies its log index.
+
+**Commit before acting.** `SubmitTask` and worker reports are answered after commit. `TaskDispatcher` delivers an assignment only after the assignment commits, so a new leader knows that attempt number was consumed. The wait never holds a lock.
+
+**Rules:**
+
+- a follower accepts entries only if it holds `prev_log_index` with `prev_log_term`; a conflicting suffix is removed, matching entries are kept, and overwriting a committed entry is refused as a safety violation;
+- a follower's commit index becomes `min(leader_commit, prev_log_index + entries sent)`, never more than this request verified;
+- the leader commits index N only if a majority holds N and N has the leader's current term. Older entries commit together with a later entry of the current term (Raft section 5.4.2);
+- a new leader appends a no-op entry in the same step as becoming leader, so its term has something to commit. It serves `GetTaskStatus` (`UNAVAILABLE` until then) and dispatches only after the no-op commits, because only then does it hold everything committed earlier;
+- a rejection carries the follower's `last_log_index`, which moves `nextIndex` straight to what the follower lacks. If that is below the leader's `matchIndex`, the follower restarted and lost its log, so `matchIndex` is lowered too. Entries go in batches of at most 100, one request per peer at a time.
+
+**Result unknown.** If no majority confirms within `COMMIT_TIMEOUT_MS`, the proposal fails but its entry may still commit later. Clients get `UNAVAILABLE` and retry with the same `client_request_id`; workers get `UNAVAILABLE` and retry the report; a timed-out assignment logs a conditional requeue behind itself, so it cannot stay `ASSIGNED` with no delivery. A worker report that repeats one already committed may be answered `accepted=false`.
+
+**Locks.** Log state shares the `CoordinationState` monitor, so role, term and log change together. Lock order is coordination -> registry -> repository. RPCs and future completions run outside these locks.
+
+### 10.6 Known limitations
+
+- **No persistence.** The log, like `currentTerm` and `votedFor` (section 9.2), is in memory. A restarted node rejoins empty and is caught up by the leader. This protects committed state against failure of a minority of nodes that stay down or rejoin one at a time. It does not protect against a majority restarting at once: all copies of a committed entry can be lost. A restarted node may also have acknowledged an entry and then forgotten it, so a majority acknowledgement is weaker than in Raft, which writes to stable storage first. This limitation is accepted for the project scope and is listed in the report.
+- **No compaction.** The log grows for the life of the process; snapshotting is out of scope (section 10.3).
+- **Leader reads may be stale when cut off.** A leader cut off from the majority still answers `GetTaskStatus` from its committed state until it sees a higher term. Reads do not go through the log. Mutations cannot commit there.
+- **Worker registry is not replicated.** A new leader knows only the workers that registered with it. Recovering tasks an old leader had assigned (section 12.3) is HUY-05.
 
 ---
 
@@ -781,6 +809,8 @@ service CoordinationService {
 
 - heartbeat when no log entries are included;
 - replicated scheduler-state updates when entries are included.
+
+Implemented as `SchedulerCoordinationService` in `scheduler.proto`, with `VoteRequest`/`VoteResponse`. HUY-04 removed the unimplemented `ReplicateTaskState` and the separate scheduler `SendHeartbeat`; no module outside `scheduler-node` used them. `AppendEntriesResponse` returns `last_log_index` rather than `match_index`, because the leader computes the match from the request it sent. A node answering a worker `ReportTaskStarted`/`ReportTaskResult` while not leader returns `UNAVAILABLE`, which the worker retries.
 
 ### 13.3 WorkerService
 

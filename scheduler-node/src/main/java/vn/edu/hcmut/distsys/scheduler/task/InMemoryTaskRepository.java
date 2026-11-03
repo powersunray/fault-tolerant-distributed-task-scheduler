@@ -1,6 +1,7 @@
 package vn.edu.hcmut.distsys.scheduler.task;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.Comparator;
 import java.util.List;
@@ -9,6 +10,7 @@ import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.logging.Logger;
 
@@ -20,7 +22,10 @@ import java.util.logging.Logger;
  * modified snapshot. No RPCs or caller callbacks execute under the monitor.
  *
  * <p>This provides neither leader authorization nor replication/majority commit.
- * A future replication layer must invoke mutations only for committed events.
+ * In a running scheduler the replication layer is the only writer: it calls the
+ * {@code apply*} methods and the {@code Instant} report overloads for committed events.
+ * They take every generated value as an argument, so replay gives the same state on
+ * every node. The clock-based mutations remain for lower-level callers and tests.
  */
 public final class InMemoryTaskRepository {
     private static final Logger LOGGER = Logger.getLogger(InMemoryTaskRepository.class.getName());
@@ -191,7 +196,64 @@ public final class InMemoryTaskRepository {
         return update(taskId, task -> task.complete(result, clock.instant()));
     }
 
-    public synchronized boolean reportStarted(String taskId, String workerId, int attempt) {
+    public Clock clock() {
+        return clock;
+    }
+
+    /** A known client request ID wins, so a duplicate event returns the existing task unchanged. */
+    public synchronized TaskRecord applySubmitted(String taskId, String clientRequestId, String payload, Instant at) {
+        String existingId = taskIdsByClientRequestId.get(clientRequestId);
+        if (existingId != null) {
+            return tasks.get(existingId);
+        }
+        TaskRecord task = TaskRecord.pending(taskId, clientRequestId, payload, at);
+        tasks.put(taskId, task);
+        taskIdsByClientRequestId.put(clientRequestId, taskId);
+        return task;
+    }
+
+    /** Empty unless the task is still PENDING with exactly {@code attempt - 1} consumed attempts. */
+    public synchronized Optional<TaskRecord> applyAssigned(String taskId, String workerId, int attempt, Instant at) {
+        TaskRecord current = tasks.get(taskId);
+        if (current == null || current.state() != TaskState.PENDING || current.attempt() != attempt - 1) {
+            return Optional.empty();
+        }
+        TaskRecord assigned = current.assign(workerId, attempt, at);
+        tasks.put(taskId, assigned);
+        return Optional.of(assigned);
+    }
+
+    /** Only the expected status, worker and attempt returns to PENDING; attempt numbers never repeat. */
+    public synchronized boolean applyRequeued(String taskId, TaskState expectedState, String workerId,
+                                              int attempt, Instant at) {
+        TaskRecord current = tasks.get(taskId);
+        if (current == null || current.state() != expectedState
+                || !Objects.equals(current.assignedWorkerId(), workerId) || current.attempt() != attempt) {
+            return false;
+        }
+        tasks.put(taskId, current.transitionTo(TaskState.PENDING, at));
+        return true;
+    }
+
+    public synchronized boolean applyAttemptsExhausted(String taskId, int attempt, String reason, Instant at) {
+        TaskRecord current = tasks.get(taskId);
+        if (current == null || current.state() != TaskState.PENDING || current.attempt() != attempt) {
+            return false;
+        }
+        tasks.put(taskId, current.fail(reason, at));
+        return true;
+    }
+
+    public boolean reportStarted(String taskId, String workerId, int attempt) {
+        return reportStarted(taskId, workerId, attempt, clock::instant);
+    }
+
+    public boolean reportStarted(String taskId, String workerId, int attempt, Instant at) {
+        return reportStarted(taskId, workerId, attempt, () -> at);
+    }
+
+    /** A rejected report must not even read the time, so it can have no timestamp effect. */
+    private synchronized boolean reportStarted(String taskId, String workerId, int attempt, Supplier<Instant> at) {
         TaskRecord task = tasks.get(taskId);
         if (!matchesAttempt(task, workerId, attempt)) {
             return false;
@@ -202,18 +264,28 @@ public final class InMemoryTaskRepository {
         if (task.state() != TaskState.ASSIGNED) {
             return false;
         }
-        tasks.put(taskId, task.transitionTo(TaskState.RUNNING, clock.instant()));
+        tasks.put(taskId, task.transitionTo(TaskState.RUNNING, at.get()));
         return true;
     }
 
     public boolean reportResult(String taskId, String workerId, int attempt,
                                 boolean success, String result) {
+        return reportResult(taskId, workerId, attempt, success, result, clock::instant);
+    }
+
+    public boolean reportResult(String taskId, String workerId, int attempt,
+                                boolean success, String result, Instant at) {
+        return reportResult(taskId, workerId, attempt, success, result, () -> at);
+    }
+
+    private boolean reportResult(String taskId, String workerId, int attempt,
+                                 boolean success, String result, Supplier<Instant> at) {
         Objects.requireNonNull(result, "result");
         String rejectionMessage;
         synchronized (this) {
             TaskRecord task = tasks.get(taskId);
             if (matchesAttempt(task, workerId, attempt) && task.state() == TaskState.RUNNING) {
-                tasks.put(taskId, success ? task.complete(result, clock.instant()) : task.fail(result, clock.instant()));
+                tasks.put(taskId, success ? task.complete(result, at.get()) : task.fail(result, at.get()));
                 return true;
             }
             // Capture the decision's snapshot before unlocking; logging handlers run afterward.

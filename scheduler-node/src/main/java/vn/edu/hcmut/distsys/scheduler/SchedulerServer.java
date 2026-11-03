@@ -8,6 +8,8 @@ import vn.edu.hcmut.distsys.scheduler.coordination.CoordinationState;
 import vn.edu.hcmut.distsys.scheduler.coordination.ElectionManager;
 import vn.edu.hcmut.distsys.scheduler.coordination.GrpcPeerClient;
 import vn.edu.hcmut.distsys.scheduler.coordination.PeerClient;
+import vn.edu.hcmut.distsys.scheduler.replication.ReplicatedTaskLog;
+import vn.edu.hcmut.distsys.scheduler.replication.TaskCommands;
 import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
 import vn.edu.hcmut.distsys.scheduler.task.TaskRetryPolicy;
 import vn.edu.hcmut.distsys.scheduler.worker.WorkerRegistry;
@@ -42,11 +44,6 @@ public class SchedulerServer {
         WorkerLivenessConfig livenessConfig = WorkerLivenessConfig.from(System.getenv());
         WorkerRegistry workerRegistry = new WorkerRegistry(livenessConfig, Clock.systemUTC(), System::nanoTime);
         CoordinationState coordination = new CoordinationState(config.nodeId());
-        TaskDispatcher dispatcher = new TaskDispatcher(repository, workerRegistry,
-                Long.parseLong(System.getenv().getOrDefault("DISPATCH_INTERVAL_MS", "250")),
-                Long.parseLong(System.getenv().getOrDefault("ASSIGNMENT_TIMEOUT_MS", "2000")),
-                TaskRetryPolicy.from(System.getenv()), LeaderAuthority.forNode(coordination));
-
         // An RPC must give up before the next heartbeat round and well before the next
         // election round starts.
         long rpcTimeoutMs = Math.max(1,
@@ -60,9 +57,18 @@ public class SchedulerServer {
             thread.setDaemon(true);
             return thread;
         });
+        // Sending only enqueues on the gRPC channel, so it can share the coordination thread.
+        ReplicatedTaskLog log = new ReplicatedTaskLog(coordination, peers, repository, electionTimer,
+                config.commitTimeoutMs());
+        TaskCommands commands = new TaskCommands(repository, log);
+        TaskDispatcher dispatcher = new TaskDispatcher(repository, commands, workerRegistry,
+                Long.parseLong(System.getenv().getOrDefault("DISPATCH_INTERVAL_MS", "250")),
+                Long.parseLong(System.getenv().getOrDefault("ASSIGNMENT_TIMEOUT_MS", "2000")),
+                TaskRetryPolicy.from(System.getenv()), LeaderAuthority.forNode(coordination, log::isReady));
         ElectionManager election = new ElectionManager(
                 coordination,
                 peers,
+                log,
                 config.electionTimeoutMinMs(),
                 config.electionTimeoutMaxMs(),
                 config.heartbeatIntervalMs(),
@@ -72,8 +78,8 @@ public class SchedulerServer {
 
         Server server =
                 ServerBuilder.forPort(config.port())
-                        .addService(new ClientSchedulerServiceImpl(repository, coordination))
-                        .addService(new WorkerSchedulerServiceImpl(workerRegistry, repository))
+                        .addService(new ClientSchedulerServiceImpl(repository, coordination, commands))
+                        .addService(new WorkerSchedulerServiceImpl(workerRegistry, commands))
                         .addService(new SchedulerCoordinationServiceImpl(election))
                         .build()
                         .start();

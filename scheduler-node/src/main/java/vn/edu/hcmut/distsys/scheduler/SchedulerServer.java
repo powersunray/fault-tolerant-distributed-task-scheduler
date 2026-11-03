@@ -64,7 +64,8 @@ public class SchedulerServer {
         TaskDispatcher dispatcher = new TaskDispatcher(repository, commands, workerRegistry,
                 Long.parseLong(System.getenv().getOrDefault("DISPATCH_INTERVAL_MS", "250")),
                 Long.parseLong(System.getenv().getOrDefault("ASSIGNMENT_TIMEOUT_MS", "2000")),
-                TaskRetryPolicy.from(System.getenv()), LeaderAuthority.forNode(coordination, log::isReady));
+                TaskRetryPolicy.from(System.getenv()), LeaderAuthority.forNode(coordination, log::isReady),
+                livenessConfig.failureTimeoutMs());
         ElectionManager election = new ElectionManager(
                 coordination,
                 peers,

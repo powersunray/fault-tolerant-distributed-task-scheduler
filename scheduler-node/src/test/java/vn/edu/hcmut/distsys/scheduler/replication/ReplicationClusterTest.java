@@ -160,24 +160,79 @@ class ReplicationClusterTest {
         awaitEverywhere(submitted.taskId(), TaskState.COMPLETED, 1);
     }
 
+    @Test
+    void stoppedFollowerRestartsEmptyAndConverges() throws Exception {
+        startCluster(1_000);
+        Node leader = awaitReadyLeader();
+        Node follower = nodes.values().stream().filter(node -> node != leader).findFirst().orElseThrow();
+        TaskRecord before = leader.commands().submit("before", "p").get(5, TimeUnit.SECONDS);
+        await(() -> follower.tasks().findByTaskId(before.taskId()).isPresent(), "follower missed the first task");
+        stop(follower);
+
+        TaskRecord during = leader.commands().submit("during", "p").get(5, TimeUnit.SECONDS);
+        leader.commands().claim(during.taskId(), "worker", POLICY).get(5, TimeUnit.SECONDS).orElseThrow();
+        Node restarted = startNode(follower.id(), 1_000, 99);
+        assertEquals(0, restarted.log().lastLogIndex(), "a restart loses the in-memory log");
+        restarted.election().start();
+
+        for (String id : List.of(before.taskId(), during.taskId())) {
+            await(() -> leader.tasks().findByTaskId(id).equals(restarted.tasks().findByTaskId(id)),
+                    "restarted follower did not converge on " + id);
+        }
+        assertEquals(Role.FOLLOWER, restarted.state().snapshot().role());
+    }
+
+    @Test
+    void restartedEmptyNodeCannotWinOverACommittedLogWhenTheLeaderDies() throws Exception {
+        startCluster(1_000);
+        Node leader = awaitReadyLeader();
+        List<Node> others = nodes.values().stream().filter(node -> node != leader).toList();
+        Node survivor = others.get(0);
+        Node stale = others.get(1);
+        stop(stale);
+        TaskRecord task = leader.commands().submit("req", "p").get(5, TimeUnit.SECONDS);
+
+        // Only the survivor and the leader hold the task. The leader dies as the empty node returns.
+        network.disconnect(leader.id());
+        Node restarted = startNode(stale.id(), 1_000, 99);
+        restarted.election().start();
+
+        Node newLeader = awaitReadyLeaderOtherThan(leader);
+        assertEquals(survivor.id(), newLeader.id(), "an empty log must not win the vote of a node holding entries");
+        assertTrue(newLeader.tasks().findByTaskId(task.taskId()).isPresent());
+        await(() -> restarted.tasks().findByTaskId(task.taskId()).isPresent(), "restarted node did not converge");
+    }
+
     private void startCluster(long commitTimeoutMs) {
         for (int i = 0; i < IDS.size(); i++) {
-            String id = IDS.get(i);
-            List<PeerClient> peers = IDS.stream()
-                    .filter(other -> !other.equals(id))
-                    .map(other -> network.client(id, other))
-                    .toList();
-            ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
-            timers.add(timer);
-            var state = new CoordinationState(id);
-            var tasks = new InMemoryTaskRepository();
-            var log = new ReplicatedTaskLog(state, peers, tasks, timer, commitTimeoutMs);
-            var election = new ElectionManager(state, peers, log, 150, 300, 30,
-                    new Random(i), timer, (nodeId, term) -> { });
-            network.register(id, election);
-            nodes.put(id, new Node(id, state, tasks, log, new TaskCommands(tasks, log), election));
+            startNode(IDS.get(i), commitTimeoutMs, i);
         }
         nodes.values().forEach(node -> node.election().start());
+    }
+
+    /** A new process for {@code id}: no term, vote, log or task state. Not started yet. */
+    private Node startNode(String id, long commitTimeoutMs, long seed) {
+        List<PeerClient> peers = IDS.stream()
+                .filter(other -> !other.equals(id))
+                .map(other -> network.client(id, other))
+                .toList();
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+        timers.add(timer);
+        var state = new CoordinationState(id);
+        var tasks = new InMemoryTaskRepository();
+        var log = new ReplicatedTaskLog(state, peers, tasks, timer, commitTimeoutMs);
+        var election = new ElectionManager(state, peers, log, 150, 300, 30,
+                new Random(seed), timer, (nodeId, term) -> { });
+        network.register(id, election);
+        network.reconnect(id);
+        Node node = new Node(id, state, tasks, log, new TaskCommands(tasks, log), election);
+        nodes.put(id, node);
+        return node;
+    }
+
+    private void stop(Node node) {
+        network.disconnect(node.id());
+        node.election().stop();
     }
 
     private Node awaitReadyLeader() throws InterruptedException {

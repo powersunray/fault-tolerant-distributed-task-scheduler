@@ -123,7 +123,8 @@ observations, not another control protocol. It is off by default.
 
 [The NAM-06 runbook](NAM-06.md) describes isolated Compose demos, bounded assertions,
 monotonic recovery measurements and actual observed results. Compose syntax is
-validated. Container runtime scenarios remain unverified while Docker is unavailable.
+validated. Final Docker verification built and started isolated six-container stacks
+and passed normal, worker-failure and leader-failure demos with isolated cleanup.
 
 ## Architectural limitations
 

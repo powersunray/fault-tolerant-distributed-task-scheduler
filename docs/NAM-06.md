@@ -17,11 +17,17 @@ docker info
 docker compose config --quiet
 ```
 
-During Phase 3 verification, Compose configuration passed but `docker info` could
+**Historical Phase 3 verification:** Compose configuration passed but `docker info` could
 not connect to `/Users/vnnguyen/.docker/run/docker.sock`. **Images were not built,
 containers were not started, and container scenarios were not verified.** The
 packaged-process results below are automated correctness evidence. Python mock
 tests validate script orchestration only.
+
+**Final engineering verification:** Docker was available. Compose images built,
+isolated six-container stacks started, and the normal, worker-failure and
+leader-failure demos passed sequentially. Cleanup removed each demo's containers
+and network, preserving all four unrelated existing containers. The final Docker
+observations are recorded separately below.
 
 When Docker is available, the base topology can be checked manually:
 
@@ -124,8 +130,8 @@ state/log conditions and process termination, not a sleep to guess an election.
 To repeat the important scenarios and retain all observations:
 
 ```bash
-# Use a new absolute filename to keep separate evidence batches distinct.
-metrics_file="$PWD/results/nam06-recovery-metrics.csv"
+# Keep process evidence separate from the demo scripts' default CSV.
+metrics_file="$PWD/results/nam06-process-metrics.csv"
 for run in 1 2 3; do
   mvn -pl worker -am verify \
     -Dtest=RecoveryMeasurementsTest -Dsurefire.failIfNoSpecifiedTests=false \
@@ -172,13 +178,13 @@ scheduling overhead. Intermediate states may already have occurred by observatio
 these are not exact internal event latencies. Each run uses the same start marker
 for its failure scenario. No claim of physical task resume or throughput is made.
 
-### Observed three-run evidence
+### Historical Phase 3 packaged-process evidence (three runs)
 
 Environment: macOS Apple Silicon, Java 21.0.11, Maven 3.9.9, separate local JVMs
 over loopback gRPC, `-XX:ActiveProcessorCount=2` per child. Process fixture:
 heartbeat 100 ms, election 800–1400 ms, worker failure timeout 4000 ms, dispatch
 50 ms; full-system worker SLEEP 5000 and leader SLEEP 8000; combined SLEEP 5000.
-These differ from default Compose timings. No Docker measurements were taken.
+These differ from default Compose timings. That Phase 3 batch contained no Docker measurements.
 
 All values are milliseconds, in execution order; all runs passed:
 
@@ -197,6 +203,36 @@ This small sample is descriptive evidence of repeatability on this machine, not 
 performance guarantee or a benchmark comparison. Keep further Docker results in a
 separate evidence batch and record its environment/configuration.
 
+### Final Docker verification evidence (one run per scenario)
+
+The final verification executed the three demo scripts sequentially, using default
+Compose timing and `SLEEP 15000` for failure scenarios. Images built and all six
+containers started in each isolated project. All tasks reached `COMPLETED`:
+
+| Scenario | Observed ownership and attempt | Result |
+|---|---|---|
+| Normal | Leader node-2, worker-1, attempt 1; duplicate submission returned the same task ID | `55` |
+| Worker failure | Leader node-3; killed worker-1; replacement worker-3, final attempt 2 | `Slept 15000 ms` |
+| Leader failure | node-2 -> node-3; surviving worker-1 kept the same PID, final attempt 1 | `Slept 15000 ms` |
+
+Worker configuration was unchanged during failover. Cleanup passed: no demo
+containers or networks remained, and unrelated existing containers were preserved.
+Monotonic, poll-observed durations from this Docker batch, in milliseconds:
+
+| Metric | Value |
+|---|---:|
+| worker_kill_to_requeue_ms | 3226 |
+| worker_kill_to_attempt2_running_ms | 4316 |
+| worker_kill_to_completion_ms | 18999 |
+| leader_kill_to_new_leader_ms | 2347 |
+| leader_kill_to_worker_reregister_ms | 2638 |
+| leader_kill_to_completion_ms | 12069 |
+
+These observations come from one final Docker run per scenario and are not pooled
+with the three-run packaged-process dataset above. Task durations and timing settings
+differ. The values are observations, not performance guarantees. Generated evidence
+is retained separately in ignored `results/nam06-final-docker.csv`.
+
 ## Limits and remaining work
 
 - Logs/state/terms/votes are in memory. There is no durable Raft storage, snapshot
@@ -209,8 +245,7 @@ separate evidence batch and record its environment/configuration.
 - An isolated old leader can retain local LEADER role until a higher term arrives;
   there is no quorum lease. No majority means no new task-state commit.
 - Membership is static, and Byzantine fault tolerance is outside scope.
-- Human Docker build/start/normal/worker-failure/leader-failure execution and
-  container evidence remain pending. Run the three scripts sequentially and retain
-  their actual CSVs. Follower/combined coverage is packaged-process based.
-- Final report/slides, final measurements/evidence consolidation, final regression
-  and PR review remain. Phase 3 is for human diff review, not a merge-ready claim.
+- Docker build/start/normal/worker-failure/leader-failure execution and cleanup
+  passed final verification. Follower/combined coverage is packaged-process based.
+- Final report/slides, evidence consolidation and PR CI/review remain separate work;
+  runtime verification success alone is not a merge-ready claim.

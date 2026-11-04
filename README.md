@@ -144,7 +144,7 @@ and removes its containers on exit. Existing Compose stacks are left alone. Fail
 demos append monotonic elapsed times to the ignored CSV above. Follower catch-up
 and stale-report replay are verified by packaged-process tests. See the
 [NAM-06 runbook and measured evidence](docs/NAM-06.md) for timeouts, cleanup,
-repeatability, limitations and pending Docker runtime verification.
+repeatability, limitations and successful final Docker runtime verification.
 
 ## Development workflow
 

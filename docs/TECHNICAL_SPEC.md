@@ -69,8 +69,13 @@ Therefore:
 - task IDs are globally unique;
 - state updates carry monotonically ordered log indices;
 - task attempts carry attempt numbers;
-- repeated client submissions use `client_request_id` for deduplication (currently process-local until HUY-04);
+- `client_request_id` idempotency is represented in replicated task state: matching
+  committed submissions retain the same logical task after leader failover, while
+  conflicting payloads under the same key return `INVALID_ARGUMENT`;
 - repeated/stale worker results are ignored safely.
+
+This is not persistent durability across simultaneous majority loss/restart:
+task state, log, terms and votes remain in memory (section 10.6).
 
 The execution model is therefore best described as:
 
@@ -1204,7 +1209,9 @@ bounded polling, asserts its expected result/attempt, and removes its own contai
 on exit. Failure demos record monotonic durations in ignored
 `results/nam06-recovery-metrics.csv`. Stale-result replay and follower-local catch-up
 remain automated packaged-process assertions; no production testing backdoor is
-added. Docker runtime execution remains pending when no daemon is available.
+added. Final NAM-06 Docker verification built images, started isolated six-container
+stacks, and passed all three demos with cleanup that preserved unrelated containers.
+See [NAM-06](NAM-06.md) for the separate one-run Docker observations.
 
 ---
 

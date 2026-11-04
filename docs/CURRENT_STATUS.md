@@ -22,9 +22,13 @@ passed three consecutive focused runs. Seven Python mock tests verify demo contr
 flow, parsing, timeout and cleanup; they are not Docker runtime evidence.
 
 See [NAM-06 runbook](NAM-06.md) for commands, per-run observations, min/median/max,
-and observation boundaries. Compose syntax validation passes; the Docker daemon
-was unavailable, so image build, container startup and container failure scenarios
-remain pending human execution. Report/slides and final review remain outstanding.
+and observation boundaries. Docker was unavailable during Phase 3 implementation.
+Final verification closed that gap: the daemon was available, Compose images built,
+and isolated six-container stacks started successfully. Normal, worker-failure and
+leader-failure demos passed sequentially; cleanup removed their containers/networks
+and preserved all four unrelated existing containers. The one-run Docker observations
+are recorded separately from the three-run process measurements. Report/slides and
+final review remain outstanding.
 
 ### NAM-06 Phase 2: packaged full-system scenarios and client CLI
 
@@ -94,14 +98,14 @@ against retained `UNAVAILABLE` registry entries. New assignments by the current
 leader remain subject to normal worker-failure recovery. Re-registration after a
 recovery proposal cannot undo that event. `WorkerRegistry` remains process-local
 and ephemeral; worker incarnation fencing, persistent logs, and exactly-once
-physical execution are absent. Compose failure scripts are available; their
-container runtime verification remains pending.
+physical execution are absent. Normal, worker-failure and leader-failure Compose
+demos passed during final verification.
 
 ### HUY-05 follower catch-up and leader-failover recovery
 
 A follower that lagged or restarted empty receives what it lacks from the leader and converges. A new leader dispatches and serves status only after its no-op commits, so it holds all committed state. After a grace period of `WORKER_FAILURE_TIMEOUT_MS`, it requeues inherited tasks whose ownership it cannot confirm: any `ASSIGNED` task, and any `RUNNING` task of a worker unknown to it (`docs/TECHNICAL_SPEC.md` section 12.3).
 
-Tests cover each recovery decision with a fake clock, a stopped follower restarting empty, an empty node unable to win over a committed log, and a status read before the no-op commits. Verified by hand with three scheduler JVMs and real workers: with a task `RUNNING` on attempt 1, `kill -9` of the leader left the task `RUNNING` during grace and `PENDING` after it, and a worker registered with the new leader completed it on attempt 2. The three-scheduler Compose stack was not exercised.
+Tests cover each recovery decision with a fake clock, a stopped follower restarting empty, an empty node unable to win over a committed log, and a status read before the no-op commits. Verified by hand with three scheduler JVMs and real workers: with a task `RUNNING` on attempt 1, `kill -9` of the leader left the task `RUNNING` during grace and `PENDING` after it, and a worker registered with the new leader completed it on attempt 2. The three-scheduler Compose stack was not exercised at that HUY-05 milestone; NAM-06 final Docker verification is recorded above.
 
 Workers configured with all scheduler endpoints now discover and re-register with
 the replacement leader. Deprecated single-endpoint worker configuration cannot fail over.
@@ -110,7 +114,7 @@ the replacement leader. Deprecated single-endpoint worker configuration cannot f
 
 Task state changes only by applying committed log entries, in order, on every scheduler (`ReplicatedTaskLog`, `TaskCommands`, `TaskEventApplier`). Events carry settled values and a condition, so replay is deterministic and racing decisions resolve the same way on every node. An entry commits on a majority, and only through an entry of the leader's current term. `SubmitTask` and worker reports answer after commit, and an assignment is delivered only after it commits. `AppendEntries` replaces the scheduler `SendHeartbeat`, and votes apply the "log at least as up-to-date" rule. See `docs/TECHNICAL_SPEC.md` sections 10.5-10.6.
 
-Tests cover follower append validation, majority commit, the current-term commit rule, overwritten proposals, the vote rule, and in-process three-node runs: a task surviving leader failure, a cut-off leader unable to commit, follower catch-up, and racing events. Verified by hand with three real JVMs over gRPC: a committed task survived two successive `kill -9`s of the leader, a retry returned the same task ID, and a restarted node caught up. The three-scheduler Compose stack with workers was not exercised.
+Tests cover follower append validation, majority commit, the current-term commit rule, overwritten proposals, the vote rule, and in-process three-node runs: a task surviving leader failure, a cut-off leader unable to commit, follower catch-up, and racing events. Verified by hand with three real JVMs over gRPC: a committed task survived two successive `kill -9`s of the leader, a retry returned the same task ID, and a restarted node caught up. The three-scheduler Compose stack with workers was not exercised at that HUY-04 milestone; NAM-06 final Docker verification is recorded above.
 
 Limits: nothing is persisted, so losing a majority at once loses committed state
 (section 10.6). NAM-06 Phase 1 routes worker reports to a ready leader without
@@ -130,8 +134,8 @@ elsewhere, rejects stale results, and verifies execution after restart. Measurem
 are written to `worker/target/worker-recovery-metrics.csv`. See [BIEU-04/05](BIEU-04.md).
 Recovery is validated by CI through `mvn clean verify`, including deterministic
 `WorkerRecoveryTest` coverage and real-process `WorkerRecoveryProcessIT` scenarios.
-Full three-scheduler Compose runtime recovery remains unverified and deferred to
-later NAM-06 integration; worker leader routing is implemented in Phase 1.
+Final NAM-06 verification also passed three-scheduler Compose worker-failure
+recovery; worker leader routing is implemented in Phase 1.
 
 ### BIEU-03 heartbeat and liveness
 
@@ -304,7 +308,10 @@ the design supports at-least-once execution, not exactly-once. BIEU-02 provides
 execution, result reporting, and basic stale/duplicate guards. BIEU-03 supplies
 worker failure detection; NAM-04 supplies retry limits; BIEU-04 supplies failed-worker recovery.
 Client/dispatcher authority is implemented in NAM-05; replication and majority
-commit in HUY-04. Worker RPC leader routing is not implemented.
+commit in HUY-04. NAM-06 workers use `SCHEDULER_ADDRESSES` and shared leader-aware
+routing to discover and automatically re-register with the replacement ready leader.
+`WorkerRegistry` remains process-local and is reconstructed through re-registration;
+task state is replicated separately.
 
 Tests cover claims/concurrency, round-robin selection, failure compensation,
 lifecycle/delay, real gRPC acceptance/rejection/errors/deadlines, channel cleanup,
@@ -464,8 +471,7 @@ Read in this order:
 ## Not implemented yet
 
 - durable storage, snapshots, dynamic membership, quorum leases and worker incarnation fencing;
-- human verification of full Compose runtime failure scenarios;
-- final report/slides assembly and final regression/review.
+- final report/slides assembly and PR CI/review.
 
 ## Known temporary hard-coding
 

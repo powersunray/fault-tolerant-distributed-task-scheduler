@@ -282,8 +282,8 @@ After packaging, with Docker running, execute any of the independent scenarios:
 Each creates and cleans up its own isolated six-container project, with dynamic
 host ports and unchanged worker endpoint configuration through failover. See the
 [NAM-06 runbook](NAM-06.md) for assertions, timeouts, measurement CSVs, repeated
-packaged-process runs and manual Docker validation. Container runtime verification
-is pending while the daemon is unavailable; mock script tests are not a substitute.
+packaged-process runs and final Docker evidence. Real normal, worker-failure and
+leader-failure demos passed with isolated cleanup; mock tests cover orchestration only.
 
 ## 7. Before starting a feature
 

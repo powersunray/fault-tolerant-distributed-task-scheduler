@@ -804,12 +804,10 @@ observed. No network call holds the coordination monitor. A role change after th
 final check can still race delivery: worker assignments have no term fencing yet.
 No quorum-loss step-down, replicated log, or majority commit is introduced.
 
-Workers remain configured for one `SCHEDULER_HOST`/`SCHEDULER_PORT` (Compose uses
-`scheduler-1`). Their registration, heartbeat, and result RPC behavior is unchanged.
-The elected leader may have no worker entries if workers registered elsewhere;
-results also remain tied to that configured scheduler. Worker leader-aware routing,
-registry replication, and automatic failed-worker recovery are separate integration
-work. NAM-05 does not make worker RPCs leader-aware or recover old-leader tasks.
+NAM-06 Phase 1 extends worker routing to the full `SCHEDULER_ADDRESSES` list
+(section 13.3). Workers re-register with a ready leader and reconstruct its local,
+ephemeral worker registry; registry replication is not required. Deprecated
+single-endpoint worker configuration cannot follow leader changes.
 
 ### 13.2 CoordinationService
 
@@ -825,9 +823,33 @@ service CoordinationService {
 - heartbeat when no log entries are included;
 - replicated scheduler-state updates when entries are included.
 
-Implemented as `SchedulerCoordinationService` in `scheduler.proto`, with `VoteRequest`/`VoteResponse`. HUY-04 removed the unimplemented `ReplicateTaskState` and the separate scheduler `SendHeartbeat`; no module outside `scheduler-node` used them. `AppendEntriesResponse` returns `last_log_index` rather than `match_index`, because the leader computes the match from the request it sent. A node answering a worker `ReportTaskStarted`/`ReportTaskResult` while not leader returns `UNAVAILABLE`, which the worker retries.
+Implemented as `SchedulerCoordinationService` in `scheduler.proto`, with `VoteRequest`/`VoteResponse`. HUY-04 removed the unimplemented `ReplicateTaskState` and the separate scheduler `SendHeartbeat`; no module outside `scheduler-node` used them. `AppendEntriesResponse` returns `last_log_index` rather than `match_index`, because the leader computes the match from the request it sent. NAM-06 Phase 1 distinguishes worker report routing failure (`NOT_LEADER`) from commit uncertainty (`UNAVAILABLE`), as specified below.
 
 ### 13.3 WorkerService
+
+NAM-06 Phase 1 enforces ready-leader authority for all `WorkerSchedulerService`
+RPCs. Followers/candidates/unready leaders return `FAILED_PRECONDITION` with exact
+description `NOT_LEADER` and optional ASCII `leader-id` metadata; an unready leader
+omits a self-hint. Registration/heartbeat mutate only the ready leader's ephemeral
+registry. An unknown-worker heartbeat returns `accepted=false`, meaning re-register
+on that same leader. Task reports go through `TaskCommands` and majority commit:
+`NotLeaderException` maps to `NOT_LEADER`, commit timeout to `UNAVAILABLE`, and
+unexpected failures to `INTERNAL`. A committed stale/duplicate report returns
+`accepted=false`; workers do not seek another scheduler after that response.
+
+Workers share one routing client, leader cache, and single-flight registration
+state. `SCHEDULER_ADDRESSES` uses the client endpoint syntax/default from section
+13.1.1. Explicit legacy host/port configuration is supported only as deprecated
+single-endpoint mode, and cannot be combined with the address list. Retry timing
+remains worker-specific. Heartbeats use one bounded routing round per cycle;
+registration/reports retry transient failures with interruptible backoff while
+the worker lives. Each report is constructed once and retains task/worker/attempt,
+success, and result across retries. No replicated task state is written by routing.
+
+During takeover grace, ordinary worker recovery defers only inherited ownership
+observations still covered by grace, including retained unavailable registry entries.
+Assignments made by the current leader are not protected by an older attempt's
+grace. Registration cannot roll back a recovery event already proposed/committed.
 
 ```proto
 service WorkerService {

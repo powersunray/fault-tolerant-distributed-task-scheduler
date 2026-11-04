@@ -23,6 +23,11 @@ class GrpcTaskReporterTest {
         var first = new AtomicReference<TaskResultRequest>();
         var second = new AtomicReference<TaskResultRequest>();
         var server = ServerBuilder.forPort(0).addService(new WorkerSchedulerServiceGrpc.WorkerSchedulerServiceImplBase() {
+            public void registerWorker(WorkerRegistrationRequest request, StreamObserver<WorkerRegistrationResponse> observer) {
+                assertEquals("worker", request.getWorkerId());
+                observer.onNext(WorkerRegistrationResponse.newBuilder().setAccepted(true).build());
+                observer.onCompleted();
+            }
             public void reportTaskStarted(TaskStartedRequest request, StreamObserver<TaskStartedResponse> observer) {
                 if (starts.incrementAndGet() == 1) observer.onError(Status.DEADLINE_EXCEEDED.asRuntimeException());
                 else {
@@ -42,8 +47,10 @@ class GrpcTaskReporterTest {
             }
         }).build().start();
         var channel = ManagedChannelBuilder.forAddress("localhost", server.getPort()).usePlaintext().build();
-        try {
-            var reporter = new GrpcTaskReporter(channel, "worker", new ExecutionConfig(1, 1, 1000, 1));
+        var config = new WorkerConfig("worker", "localhost", 50061, "localhost", server.getPort(), 1000, 1);
+        try (var scheduler = new LeaderAwareWorkerSchedulerClient(config, new HeartbeatConfig(500, 500),
+                new ExecutionConfig(1, 1, 1000, 1), java.util.Map.of("legacy", channel), false, Thread::sleep)) {
+            var reporter = new GrpcTaskReporter(scheduler, "worker");
             var task = Task.newBuilder().setTaskId("task").setAttempt(2).build();
             assertTrue(reporter.started(task));
             assertFalse(reporter.completed(task, true, "55"));

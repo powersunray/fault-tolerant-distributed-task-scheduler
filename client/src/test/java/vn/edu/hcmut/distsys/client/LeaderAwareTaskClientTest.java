@@ -1,5 +1,7 @@
 package vn.edu.hcmut.distsys.client;
 
+import vn.edu.hcmut.distsys.rpc.SchedulerEndpoint;
+
 import io.grpc.*;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.AfterEach;

@@ -6,13 +6,52 @@
 
 ## What already works
 
+### NAM-06 Phase 1: worker leader routing
+
+All production worker RPCs require a ready leader (the current-term no-op has
+committed). Followers, candidates, and unready leaders return the shared
+`FAILED_PRECONDITION` / `NOT_LEADER` error with an optional `leader-id` trailer;
+an unready node does not advertise itself. Registration/heartbeat checks and local
+registry updates share the coordination monitor. Task reports still use
+`TaskCommands` and majority commit; uncertain commit returns `UNAVAILABLE`, while
+committed stale/duplicate rejection returns `accepted=false` and stops report retries.
+
+Each worker shares one `LeaderAwareWorkerSchedulerClient` across registration,
+heartbeat, and task reporting. It follows configured hints, bounds each fallback
+round, and registers with a new leader before reporting. Registration is single-flight
+per endpoint; heartbeats run independently of reports. Original immutable reports
+are retained across transient retries until a definitive response or shutdown.
+Channels and retry waits are closed/interrupted on worker shutdown.
+
+`WorkerLeaderFailoverIT` runs three packaged scheduler JVMs and a real worker,
+kills the elected leader during a running task, and verifies that the same worker
+re-registers and completes attempt 1 through the replacement leader. It also
+checks duplicate-result rejection and new work after failover.
+
+Workers and clients share the ordered endpoint parser in `common`. Workers use
+`SCHEDULER_ADDRESSES` with default
+`node-1@localhost:50051,node-2@localhost:50052,node-3@localhost:50053`.
+Explicit legacy `SCHEDULER_HOST`/`SCHEDULER_PORT` selects deprecated single-endpoint
+mode; mixing it with `SCHEDULER_ADDRESSES` is rejected. Empty/malformed address
+lists fail startup. Existing worker registration, heartbeat, and report timing
+defaults are unchanged. Compose supplies all three internal scheduler endpoints.
+
+Takeover grace also protects inherited ownership/attempts from ordinary recovery
+against retained `UNAVAILABLE` registry entries. New assignments by the current
+leader remain subject to normal worker-failure recovery. Re-registration after a
+recovery proposal cannot undo that event. `WorkerRegistry` remains process-local
+and ephemeral; worker incarnation fencing, persistent logs, and exactly-once
+physical execution are absent. Final Compose failure demos and automation remain
+later NAM-06 work.
+
 ### HUY-05 follower catch-up and leader-failover recovery
 
 A follower that lagged or restarted empty receives what it lacks from the leader and converges. A new leader dispatches and serves status only after its no-op commits, so it holds all committed state. After a grace period of `WORKER_FAILURE_TIMEOUT_MS`, it requeues inherited tasks whose ownership it cannot confirm: any `ASSIGNED` task, and any `RUNNING` task of a worker unknown to it (`docs/TECHNICAL_SPEC.md` section 12.3).
 
 Tests cover each recovery decision with a fake clock, a stopped follower restarting empty, an empty node unable to win over a committed log, and a status read before the no-op commits. Verified by hand with three scheduler JVMs and real workers: with a task `RUNNING` on attempt 1, `kill -9` of the leader left the task `RUNNING` during grace and `PENDING` after it, and a worker registered with the new leader completed it on attempt 2. The three-scheduler Compose stack was not exercised.
 
-Limit: a worker pinned by `SCHEDULER_HOST` to a dead or non-leader scheduler keeps retrying its report on a pool thread until NAM-06 adds worker leader routing, and until then new leaders do not know that worker.
+Workers configured with all scheduler endpoints now discover and re-register with
+the replacement leader. Deprecated single-endpoint worker configuration cannot fail over.
 
 ### HUY-04 replicated scheduler-state log
 
@@ -20,7 +59,9 @@ Task state changes only by applying committed log entries, in order, on every sc
 
 Tests cover follower append validation, majority commit, the current-term commit rule, overwritten proposals, the vote rule, and in-process three-node runs: a task surviving leader failure, a cut-off leader unable to commit, follower catch-up, and racing events. Verified by hand with three real JVMs over gRPC: a committed task survived two successive `kill -9`s of the leader, a retry returned the same task ID, and a restarted node caught up. The three-scheduler Compose stack with workers was not exercised.
 
-Limits: nothing is persisted, so losing a majority at once loses committed state (section 10.6). Workers still report to `SCHEDULER_HOST`: if that node is not leader, their reports get `UNAVAILABLE` and retry until NAM-06 adds worker leader routing.
+Limits: nothing is persisted, so losing a majority at once loses committed state
+(section 10.6). NAM-06 Phase 1 routes worker reports to a ready leader without
+bypassing the replicated log.
 
 ### BIEU-04/05 worker recovery and measurements
 
@@ -37,7 +78,7 @@ are written to `worker/target/worker-recovery-metrics.csv`. See [BIEU-04/05](BIE
 Recovery is validated by CI through `mvn clean verify`, including deterministic
 `WorkerRecoveryTest` coverage and real-process `WorkerRecoveryProcessIT` scenarios.
 Full three-scheduler Compose runtime recovery remains unverified and deferred to
-NAM-06 integration, together with automatic worker leader routing.
+later NAM-06 integration; worker leader routing is implemented in Phase 1.
 
 ### BIEU-03 heartbeat and liveness
 
@@ -297,11 +338,8 @@ worker assignments are not term-fenced. An isolated old leader retains its role
 until it observes a higher term, with no quorum-loss step-down, but it cannot commit.
 Since HUY-04, committed tasks and idempotency keys reach a new leader through the log.
 
-Workers still register, heartbeat, and report results to their single configured
-`SCHEDULER_HOST`/`SCHEDULER_PORT` (Compose uses `scheduler-1`). Their RPC behavior is
-unchanged. A different elected leader can therefore have no registered workers,
-and result routing remains tied to the configured scheduler. Worker leader-aware
-routing and registry/state replication remain coordinated integration work.
+NAM-06 Phase 1 extends the same routing contract to workers. Workers reconstruct a
+new leader's ephemeral registry through re-registration; the registry is not replicated.
 
 ### Scheduler -> Worker manual smoke client
 
@@ -335,7 +373,9 @@ Heartbeat-loop startup and cancellation are term-scoped: delayed startup or an o
 
 Tests cover each rule plus in-process three-node runs: stable leadership, killing the leader (repeated), a reconnecting old leader, an isolated node, and a cluster without a majority; each run checks at most one leader per term. A leader cut off from the majority keeps its role until it sees a higher term (no quorum-loss step-down).
 
-Interaction with NAM-03: each node starts a dispatcher with its local repository, but NAM-05 permits new dispatch work only while that node is leader. Workers still register with `scheduler-1` (`SCHEDULER_HOST`), which may not be the leader; NAM-05 does not make workers leader-aware.
+Interaction with NAM-03: each node starts a dispatcher over committed task state;
+production dispatch requires a ready leader. NAM-06 Phase 1 makes workers follow
+and re-register with that leader.
 
 ### Scheduler configuration (HUY-01)
 
@@ -372,7 +412,6 @@ Read in this order:
 
 - majority commit;
 - follower catch-up;
-- worker leader routing and worker-registry/state replication;
 - multi-process failure tests (unit and loopback gRPC tests exist in `scheduler-node`);
 - experiment scripts and final demo automation.
 

@@ -279,6 +279,7 @@ public final class TaskDispatcher implements AutoCloseable {
     private void recoverUnavailableWorkers() {
         for (TaskRecord observation : repository.listUnfinishedTasks()) {
             if (closed.get() || Thread.currentThread().isInterrupted()) return;
+            if (protectedByTakeoverGrace(observation)) continue;
             var recovered = committed(authority.whileLeader(() -> {
                 // Serialize health recheck and proposal against heartbeat/re-registration.
                 synchronized (workers) {
@@ -294,6 +295,15 @@ public final class TaskDispatcher implements AutoCloseable {
                         + " workerId=" + observation.assignedWorkerId() + " attempt=" + observation.attempt());
             }
         }
+    }
+
+    /** A retained UNAVAILABLE registry entry must not bypass this term's reattachment grace. */
+    private boolean protectedByTakeoverGrace(TaskRecord observation) {
+        return takeoverGraceNanos != TAKEOVER_RECOVERY_DISABLED && takeoverTerm == authority.term()
+                && ticker.getAsLong() - takeoverStartTicks < takeoverGraceNanos
+                && inherited.stream().anyMatch(previous -> previous.taskId().equals(observation.taskId())
+                        && Objects.equals(previous.assignedWorkerId(), observation.assignedWorkerId())
+                        && previous.attempt() == observation.attempt());
     }
 
     /**

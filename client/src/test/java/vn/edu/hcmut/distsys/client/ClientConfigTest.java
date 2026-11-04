@@ -1,5 +1,7 @@
 package vn.edu.hcmut.distsys.client;
 
+import vn.edu.hcmut.distsys.rpc.SchedulerEndpoint;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;

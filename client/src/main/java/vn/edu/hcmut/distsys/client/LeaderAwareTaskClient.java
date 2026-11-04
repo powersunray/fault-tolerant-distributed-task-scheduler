@@ -1,5 +1,7 @@
 package vn.edu.hcmut.distsys.client;
 
+import vn.edu.hcmut.distsys.rpc.SchedulerEndpoint;
+
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.Status;

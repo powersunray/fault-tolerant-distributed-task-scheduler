@@ -8,6 +8,23 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class WorkerConfigTest {
     @Test
+    void parsesOrderedClusterEndpointsAndRejectsAmbiguousLegacyConfiguration() {
+        var config = WorkerConfig.from(new String[0], Map.of("SCHEDULER_ADDRESSES",
+                " node-b@host-b:50052 , node-a@host-a:50051 "));
+        assertEquals(java.util.List.of("node-b", "node-a"), config.schedulers().stream().map(e -> e.id()).toList());
+        assertEquals(3, WorkerConfig.from(new String[0], Map.of()).schedulers().size());
+        for (String invalid : java.util.List.of("", " ", "a@host:1,", "a@host:0", "a@host:1,a@other:2")) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> WorkerConfig.from(new String[0], Map.of("SCHEDULER_ADDRESSES", invalid)));
+        }
+        for (String legacy : java.util.List.of("SCHEDULER_HOST", "SCHEDULER_PORT")) {
+            assertThrows(IllegalArgumentException.class, () -> WorkerConfig.from(new String[0],
+                    Map.of("SCHEDULER_ADDRESSES", "a@host:1", legacy, "ignored")));
+        }
+        assertThrows(UnsupportedOperationException.class, () -> config.schedulers().clear());
+    }
+
+    @Test
     void readsEnvironmentAndPreservesLegacyArgumentPrecedence() {
         var environment = Map.of("WORKER_ID", "env-worker", "WORKER_PORT", "50070",
                 "WORKER_HOST", "worker.example", "SCHEDULER_HOST", "scheduler.example",

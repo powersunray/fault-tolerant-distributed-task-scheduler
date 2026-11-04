@@ -5,10 +5,13 @@ import vn.edu.hcmut.distsys.scheduler.replication.TaskEventProposer;
 import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
 import vn.edu.hcmut.distsys.scheduler.task.TaskRecord;
 import vn.edu.hcmut.distsys.scheduler.task.TaskRetryPolicy;
+import vn.edu.hcmut.distsys.scheduler.task.TaskState;
 import vn.edu.hcmut.distsys.scheduler.worker.WorkerRecord;
 import vn.edu.hcmut.distsys.scheduler.worker.WorkerRegistry;
 import vn.edu.hcmut.distsys.scheduler.worker.WorkerStatus;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -18,6 +21,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.LongSupplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -28,9 +32,11 @@ import java.util.logging.Logger;
  * Runtime authority is checked before each proposal and again before network delivery.
  * An assignment is delivered only after it commits, so a new leader knows the attempt was
  * consumed and cannot reuse its number. A cycle blocks on commit, never under a lock.
+ * A new leader also recovers unfinished tasks it inherited (spec section 12.3).
  */
 public final class TaskDispatcher implements AutoCloseable {
     private static final Logger LOGGER = Logger.getLogger(TaskDispatcher.class.getName());
+    private static final long TAKEOVER_RECOVERY_DISABLED = -1;
     private final InMemoryTaskRepository repository;
     private final TaskCommands commands;
     private final WorkerRegistry workers;
@@ -44,6 +50,11 @@ public final class TaskDispatcher implements AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean();
     private boolean started;
     private int nextWorkerIndex;
+    private final long takeoverGraceNanos;
+    private final LongSupplier ticker;
+    private long takeoverTerm = -1;
+    private long takeoverStartTicks;
+    private final List<TaskRecord> inherited = new ArrayList<>();
 
     /** Compatibility/lower-level test helper; behaves as always-leader. */
     public TaskDispatcher(InMemoryTaskRepository repository, WorkerRegistry workers,
@@ -65,12 +76,16 @@ public final class TaskDispatcher implements AutoCloseable {
         this(repository, workers, intervalMs, new GrpcTaskAssignmentClient(assignmentTimeoutMs), retryPolicy, authority);
     }
 
-    /** Production entry point; use {@link LeaderAuthority#forNode} for atomic role/mutation checks. */
+    /**
+     * Production entry point; use {@link LeaderAuthority#forNode} for atomic role/mutation checks.
+     *
+     * @param takeoverGraceMs how long a new leader lets workers of inherited tasks show themselves
+     */
     public TaskDispatcher(InMemoryTaskRepository repository, TaskCommands commands, WorkerRegistry workers,
                           long intervalMs, long assignmentTimeoutMs, TaskRetryPolicy retryPolicy,
-                          LeaderAuthority authority) {
+                          LeaderAuthority authority, long takeoverGraceMs) {
         this(repository, commands, workers, intervalMs, new GrpcTaskAssignmentClient(assignmentTimeoutMs),
-                retryPolicy, authority);
+                retryPolicy, authority, takeoverGraceMs, System::nanoTime);
     }
 
     /** Compatibility/lower-level test helper; behaves as always-leader. */
@@ -88,11 +103,18 @@ public final class TaskDispatcher implements AutoCloseable {
     TaskDispatcher(InMemoryTaskRepository repository, WorkerRegistry workers,
                    long intervalMs, AssignmentSender sender, TaskRetryPolicy retryPolicy, LeaderAuthority authority) {
         this(repository, new TaskCommands(repository, TaskEventProposer.local(repository)), workers,
-                intervalMs, sender, retryPolicy, authority);
+                intervalMs, sender, retryPolicy, authority, TAKEOVER_RECOVERY_DISABLED, System::nanoTime);
     }
 
     TaskDispatcher(InMemoryTaskRepository repository, TaskCommands commands, WorkerRegistry workers,
                    long intervalMs, AssignmentSender sender, TaskRetryPolicy retryPolicy, LeaderAuthority authority) {
+        this(repository, commands, workers, intervalMs, sender, retryPolicy, authority,
+                TAKEOVER_RECOVERY_DISABLED, System::nanoTime);
+    }
+
+    TaskDispatcher(InMemoryTaskRepository repository, TaskCommands commands, WorkerRegistry workers,
+                   long intervalMs, AssignmentSender sender, TaskRetryPolicy retryPolicy, LeaderAuthority authority,
+                   long takeoverGraceMs, LongSupplier ticker) {
         if (intervalMs <= 0) {
             throw new IllegalArgumentException("Dispatch interval must be positive");
         }
@@ -103,6 +125,9 @@ public final class TaskDispatcher implements AutoCloseable {
         this.retryPolicy = Objects.requireNonNull(retryPolicy, "retryPolicy");
         this.authority = Objects.requireNonNull(authority, "authority");
         this.intervalMs = intervalMs;
+        this.takeoverGraceNanos = takeoverGraceMs == TAKEOVER_RECOVERY_DISABLED
+                ? TAKEOVER_RECOVERY_DISABLED : TimeUnit.MILLISECONDS.toNanos(takeoverGraceMs);
+        this.ticker = Objects.requireNonNull(ticker, "ticker");
     }
 
     public synchronized void start() {
@@ -130,6 +155,7 @@ public final class TaskDispatcher implements AutoCloseable {
             return;
         }
         try {
+            recoverInheritedTasks();
             recoverUnavailableWorkers();
             for (TaskRecord pending : repository.listPendingTasks()) {
                 if (closed.get() || Thread.currentThread().isInterrupted() || !authority.isLeader()) {
@@ -194,6 +220,58 @@ public final class TaskDispatcher implements AutoCloseable {
             }
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * The first cycle of a term runs before any claim of that term, so its unfinished tasks are
+     * exactly those an earlier leader assigned. This leader never saw those deliveries and its
+     * worker registry is not replicated, so after a grace period for workers to show themselves:
+     * <ul>
+     *   <li>an ASSIGNED task never reported a start: the old leader may have died before
+     *       delivering, and no timeout would ever recover it, so it is requeued;</li>
+     *   <li>a task whose worker is unknown here is requeued: worker recovery skips unknown workers;</li>
+     *   <li>a RUNNING task of a known worker stays: worker recovery watches its liveness.</li>
+     * </ul>
+     * A false guess is safe: execution is at-least-once, and the old attempt is rejected as stale.
+     * Unconfirmed outcomes stay on the list and are retried next cycle.
+     */
+    private void recoverInheritedTasks() {
+        if (takeoverGraceNanos == TAKEOVER_RECOVERY_DISABLED) {
+            return;
+        }
+        long term = authority.term();
+        if (term != takeoverTerm) {
+            takeoverTerm = term;
+            takeoverStartTicks = ticker.getAsLong();
+            inherited.clear();
+            inherited.addAll(repository.listUnfinishedTasks());
+        }
+        if (inherited.isEmpty() || ticker.getAsLong() - takeoverStartTicks < takeoverGraceNanos) {
+            return;
+        }
+        var remaining = inherited.iterator();
+        while (remaining.hasNext()) {
+            TaskRecord observation = remaining.next();
+            if (closed.get() || Thread.currentThread().isInterrupted()) return;
+            var recovered = committed(authority.whileLeader(() -> {
+                synchronized (workers) {
+                    boolean unchanged = repository.findByTaskId(observation.taskId())
+                            .filter(observation::equals).isPresent();
+                    boolean ownerConfirmed = observation.state() == TaskState.RUNNING
+                            && workers.findById(observation.assignedWorkerId()).isPresent();
+                    return unchanged && !ownerConfirmed
+                            ? commands.requeue(observation)
+                            : CompletableFuture.completedFuture(false);
+                }
+            }));
+            if (recovered.isEmpty()) return;
+            remaining.remove();
+            if (recovered.get()) {
+                LOGGER.info("TASK_REQUEUED reason=LEADER_TAKEOVER taskId=" + observation.taskId()
+                        + " workerId=" + observation.assignedWorkerId() + " attempt=" + observation.attempt()
+                        + " state=" + observation.state());
+            }
         }
     }
 

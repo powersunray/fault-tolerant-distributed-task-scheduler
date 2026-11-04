@@ -2,9 +2,17 @@
 
 **Baseline:** repository setup and RPC smoke-test infrastructure complete.
 
-**Status:** NAM-01/02/03/04/05, BIEU-01/02/03/04/05, and HUY-01/02/03/04 implemented: task state, leader-routed client RPCs, leader-gated dispatch, attempt limits/stale-result protection, worker registration, execution, results, liveness, worker recovery and measurements, scheduler configuration, quorum leader election, leader heartbeat, and the replicated scheduler-state log with majority commit.
+**Status:** NAM-01/02/03/04/05, BIEU-01/02/03/04/05, and HUY-01/02/03/04/05 implemented: task state, leader-routed client RPCs, leader-gated dispatch, attempt limits/stale-result protection, worker registration, execution, results, liveness, worker recovery and measurements, scheduler configuration, quorum leader election, leader heartbeat, the replicated scheduler-state log with majority commit, and follower catch-up with leader-failover recovery.
 
 ## What already works
+
+### HUY-05 follower catch-up and leader-failover recovery
+
+A follower that lagged or restarted empty receives what it lacks from the leader and converges. A new leader dispatches and serves status only after its no-op commits, so it holds all committed state. After a grace period of `WORKER_FAILURE_TIMEOUT_MS`, it requeues inherited tasks whose ownership it cannot confirm: any `ASSIGNED` task, and any `RUNNING` task of a worker unknown to it (`docs/TECHNICAL_SPEC.md` section 12.3).
+
+Tests cover each recovery decision with a fake clock, a stopped follower restarting empty, an empty node unable to win over a committed log, and a status read before the no-op commits. Verified by hand with three scheduler JVMs and real workers: with a task `RUNNING` on attempt 1, `kill -9` of the leader left the task `RUNNING` during grace and `PENDING` after it, and a worker registered with the new leader completed it on attempt 2. The three-scheduler Compose stack was not exercised.
+
+Limit: a worker pinned by `SCHEDULER_HOST` to a dead or non-leader scheduler keeps retrying its report on a pool thread until NAM-06 adds worker leader routing, and until then new leaders do not know that worker.
 
 ### HUY-04 replicated scheduler-state log
 
@@ -12,7 +20,7 @@ Task state changes only by applying committed log entries, in order, on every sc
 
 Tests cover follower append validation, majority commit, the current-term commit rule, overwritten proposals, the vote rule, and in-process three-node runs: a task surviving leader failure, a cut-off leader unable to commit, follower catch-up, and racing events. Verified by hand with three real JVMs over gRPC: a committed task survived two successive `kill -9`s of the leader, a retry returned the same task ID, and a restarted node caught up. The three-scheduler Compose stack with workers was not exercised.
 
-Limits: nothing is persisted, so losing a majority at once loses committed state (section 10.6). Workers still report to `SCHEDULER_HOST`: if that node is not leader, their reports get `UNAVAILABLE` and retry until NAM-06 adds worker leader routing. Recovery of tasks an old leader assigned is HUY-05.
+Limits: nothing is persisted, so losing a majority at once loses committed state (section 10.6). Workers still report to `SCHEDULER_HOST`: if that node is not leader, their reports get `UNAVAILABLE` and retry until NAM-06 adds worker leader routing.
 
 ### BIEU-04/05 worker recovery and measurements
 

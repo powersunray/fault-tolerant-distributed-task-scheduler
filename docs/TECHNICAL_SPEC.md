@@ -620,7 +620,7 @@ A scheduler-state transition must not be treated as durable merely because the o
 - **No persistence.** The log, like `currentTerm` and `votedFor` (section 9.2), is in memory. A restarted node rejoins empty and is caught up by the leader. This protects committed state against failure of a minority of nodes that stay down or rejoin one at a time. It does not protect against a majority restarting at once: all copies of a committed entry can be lost. A restarted node may also have acknowledged an entry and then forgotten it, so a majority acknowledgement is weaker than in Raft, which writes to stable storage first. This limitation is accepted for the project scope and is listed in the report.
 - **No compaction.** The log grows for the life of the process; snapshotting is out of scope (section 10.3).
 - **Leader reads may be stale when cut off.** A leader cut off from the majority still answers `GetTaskStatus` from its committed state until it sees a higher term. Reads do not go through the log. Mutations cannot commit there.
-- **Worker registry is not replicated.** A new leader knows only the workers that registered with it. Recovering tasks an old leader had assigned (section 12.3) is HUY-05.
+- **Worker registry is not replicated.** A new leader knows only the workers that registered with it, so it treats other owners as lost (section 12.3).
 
 ---
 
@@ -713,6 +713,21 @@ After a new leader is elected:
 5. continue normal execution.
 
 Duplicate physical computation is acceptable; duplicate committed task completion is not.
+
+Implementation (HUY-05): steps 1 and 5 follow from the replicated log. Every node applies committed entries as they commit, and a new leader's no-op commits anything it holds from older terms before it dispatches or serves status (section 10.5). `TaskDispatcher` does steps 2-4:
+
+- the first dispatch cycle of a term takes a snapshot of unfinished tasks. Dispatch has not run yet in that term, so these are exactly the tasks an earlier leader assigned;
+- after a grace period of `WORKER_FAILURE_TIMEOUT_MS`, which lets workers re-register or start, each snapshot task that has not changed is decided as follows, under the same lock order as worker recovery:
+
+| Inherited task | Decision | Why |
+|---|---|---|
+| `ASSIGNED`, any worker | requeue | the old leader may have died before delivering, and nothing else would ever recover it |
+| `RUNNING`, worker unknown here | requeue | the worker registry is not replicated, and worker recovery skips unknown workers |
+| `RUNNING`, worker known here | keep | worker recovery watches its liveness from now on |
+
+The requeue is the same conditional `TaskRequeuedEvent` that worker recovery uses, so the attempt is retained and the next claim applies the retry budget. If its outcome is unconfirmed, the task stays on the list and the next cycle tries again. Leading again in a later term starts a new snapshot and grace period.
+
+A wrong decision is safe but not free. A worker that is alive but unknown to this leader, or that holds the task in its queue past the grace period, loses the task: duplicate computation is possible, and the old attempt's start or result is rejected as stale. Each new claim of such a task consumes an attempt, so repeated failovers can take a task to `FAILED`.
 
 ---
 

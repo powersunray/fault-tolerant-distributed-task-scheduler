@@ -13,6 +13,11 @@ import java.util.function.Supplier;
 public interface LeaderAuthority {
     boolean isLeader();
 
+    /** Identifies a period of leadership: a changed value means this node led again after losing it. */
+    default long term() {
+        return 0;
+    }
+
     /**
      * The default does not guarantee an atomic role check and mutation; it exists
      * only for deterministic lower-level/test seams. Production scheduler code
@@ -35,6 +40,11 @@ public interface LeaderAuthority {
             @Override
             public boolean isLeader() {
                 return coordination.snapshot().role() == Role.LEADER && ready.getAsBoolean();
+            }
+
+            @Override
+            public long term() {
+                return coordination.snapshot().currentTerm();
             }
 
             @Override

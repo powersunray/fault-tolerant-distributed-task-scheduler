@@ -1,10 +1,30 @@
 # Current Implementation Status
 
-**Baseline:** repository setup and RPC smoke-test infrastructure complete.
+**Baseline:** Java 21, three scheduler nodes and a separate worker pool; Raft-inspired election and majority-replicated, in-memory task state.
 
 **Status:** NAM-01/02/03/04/05, BIEU-01/02/03/04/05, and HUY-01/02/03/04/05 implemented: task state, leader-routed client RPCs, leader-gated dispatch, attempt limits/stale-result protection, worker registration, execution, results, liveness, worker recovery and measurements, scheduler configuration, quorum leader election, leader heartbeat, the replicated scheduler-state log with majority commit, and follower catch-up with leader-failover recovery.
 
 ## What already works
+
+### NAM-06 Phase 3: demonstrations and recovery measurements
+
+`scripts/demo-normal.sh`, `demo-worker-failure.sh` and `demo-leader-failure.sh`
+create isolated Compose projects and use the public client CLI, bounded polling
+and stable logs. They discover the actual ready leader, assert task result/attempt,
+and clean up only their own containers. Failure scripts append monotonic timing
+observations to ignored `results/nam06-recovery-metrics.csv`.
+
+`RecoveryMeasurements` records all seven required recovery/catch-up durations from
+the process harness. `CombinedFailureProcessIT` kills the leader and owning worker
+before reattachment, observes committed takeover requeue, completes attempt 2,
+and rejects a delayed attempt-1 result. Full-system and combined scenarios each
+passed three consecutive focused runs. Seven Python mock tests verify demo control
+flow, parsing, timeout and cleanup; they are not Docker runtime evidence.
+
+See [NAM-06 runbook](NAM-06.md) for commands, per-run observations, min/median/max,
+and observation boundaries. Compose syntax validation passes; the Docker daemon
+was unavailable, so image build, container startup and container failure scenarios
+remain pending human execution. Report/slides and final review remain outstanding.
 
 ### NAM-06 Phase 2: packaged full-system scenarios and client CLI
 
@@ -16,8 +36,8 @@ worker crash/reassignment to attempt 2, stale-result rejection, and leader failu
 with the same worker process completing attempt 1. It then restarts a follower
 empty, verifies that follower's local applied state, and checks that an isolated
 leader cannot commit a new submission without a majority. All waits are bounded;
-failures dump process logs. The optional simultaneous leader/worker crash scenario
-remains outside this focused sequence.
+failures dump process logs. Paired leader/worker failure is covered separately by
+`CombinedFailureProcessIT`.
 
 `TaskClient` now supports `submit <client_request_id> <payload...>`,
 `status <task_id>`, and `wait <task_id> [timeout_seconds]` through the existing
@@ -36,8 +56,8 @@ remain outside coordination locks. Consensus and task transitions are unchanged.
 
 Compose retains three schedulers, static peer lists, and three workers with full
 scheduler endpoint lists. Full Compose runtime execution still requires a usable
-Docker daemon. Polished demo scripts and final measurement/report work remain
-later phases.
+Docker daemon. Phase 3 adds demo scripts and recorded measurements; final
+report/slides assembly remains separate work.
 
 ### NAM-06 Phase 1: worker leader routing
 
@@ -74,8 +94,8 @@ against retained `UNAVAILABLE` registry entries. New assignments by the current
 leader remain subject to normal worker-failure recovery. Re-registration after a
 recovery proposal cannot undo that event. `WorkerRegistry` remains process-local
 and ephemeral; worker incarnation fencing, persistent logs, and exactly-once
-physical execution are absent. Final Compose failure demos and automation remain
-later NAM-06 work.
+physical execution are absent. Compose failure scripts are available; their
+container runtime verification remains pending.
 
 ### HUY-05 follower catch-up and leader-failover recovery
 
@@ -128,7 +148,7 @@ packaged-process kill/restart tests. BIEU-04 consumes detection during leader di
 
 Workers execute bounded `SLEEP`, `FIBONACCI`, and `PRIME_COUNT` payloads asynchronously.
 The new `ReportTaskStarted` RPC changes an owned current attempt to `RUNNING` before
-execution; `ReportTaskResult` atomically commits a process-local terminal result.
+execution; `ReportTaskResult` commits a terminal result through the replicated log.
 Unknown/stale/duplicate results are rejected. Both successful output and failure
 diagnostics are stored and exposed in `Task.result` (new field 6).
 
@@ -145,8 +165,8 @@ address instead of creating another worker. Invalid registrations return
 
 NAM-03 injects the same registry and calls `listHealthyWorkers()` to obtain worker
 IDs, hosts, ports, status, and last-seen time. BIEU-03 adds heartbeat-based liveness
-and scheduler-restart re-registration. Worker RPC leader checks and replication
-remain future work.
+and scheduler-restart re-registration. NAM-06 routes worker RPCs to the ready leader;
+task reports commit through HUY-04, while the worker registry stays process-local.
 
 See [BIEU-01 configuration and integration guide](BIEU-01.md) for the API, runtime
 configuration, duplicate semantics, tests, and Compose verification steps.
@@ -427,7 +447,7 @@ and re-register with that leader.
 - `worker-2:50062`
 - `worker-3:50063`
 
-Each scheduler container listens on `50051` internally and receives its `NODE_ID`, `PORT`, and `PEER_LIST` through `environment:`. The three schedulers elect a leader among themselves and the leader keeps it with heartbeats (see "Leader election and heartbeat" above); they do not replicate state yet.
+Each scheduler container listens on `50051` internally and receives its `NODE_ID`, `PORT`, and `PEER_LIST` through `environment:`. The schedulers elect a leader and replicate task-state events through `AppendEntries`. Workers receive all scheduler endpoints through `SCHEDULER_ADDRESSES`.
 
 ## Important files to read before coding
 
@@ -443,7 +463,9 @@ Read in this order:
 
 ## Not implemented yet
 
-- experiment scripts and final demo automation.
+- durable storage, snapshots, dynamic membership, quorum leases and worker incarnation fencing;
+- human verification of full Compose runtime failure scenarios;
+- final report/slides assembly and final regression/review.
 
 ## Known temporary hard-coding
 

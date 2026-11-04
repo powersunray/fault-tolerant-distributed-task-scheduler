@@ -35,3 +35,6 @@ logs/
 *.tmp
 *.swp
 *~
+
+# Generated NAM-06 demo measurements
+results/*.csv

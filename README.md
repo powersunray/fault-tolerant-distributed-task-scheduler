@@ -50,8 +50,9 @@ The repository currently provides:
 
 - Java 21 LTS + Maven multi-module build;
 - Protobuf/gRPC code generation;
+- Raft-inspired leader election, majority-committed task-state replication and follower catch-up;
 - leader-aware Client -> Scheduler submission/status queries with bounded failover and replicated client-request idempotency;
-- worker registration, bounded task execution, result reporting, and heartbeat liveness;
+- leader-aware worker registration/re-registration, bounded execution, result reporting and heartbeat liveness;
 - leader-gated registered-worker round-robin dispatch with bounded `AssignTask` RPCs and delivery-failure requeue;
 - executable shaded JARs;
 - Docker Compose with three scheduler nodes and three workers;
@@ -59,8 +60,8 @@ The repository currently provides:
 - PR template and contribution workflow.
 
 Worker-failure recovery and process tests are described in [BIEU-04/05](docs/BIEU-04.md).
-NAM-06 Phase 2 verifies normal scheduling, worker/leader failure, and follower
-restart using packaged Java processes. Workers discover the elected leader;
+NAM-06 verifies normal scheduling, worker/leader failure, combined failure, and
+follower restart using packaged Java processes. Workers discover the elected leader;
 committed task state and idempotency survive minority scheduler failure. State is
 in memory only. See `docs/CURRENT_STATUS.md` for coverage and limitations.
 
@@ -122,8 +123,28 @@ Run the focused system scenarios without requiring Docker:
 mvn -pl worker -am verify \
   -Dtest=TaskClientTest,SchedulerDiagnosticsTest \
   -Dsurefire.failIfNoSpecifiedTests=false \
-  -Dit.test=FullSystemProcessIT,WorkerLeaderFailoverIT
+  -Dit.test=FullSystemProcessIT,CombinedFailureProcessIT,WorkerLeaderFailoverIT
 ```
+
+## Reproducible demonstrations
+
+With Java 21, Python 3, Docker Compose and a running Docker daemon:
+
+```bash
+mvn clean package -DskipTests
+./scripts/demo-normal.sh
+./scripts/demo-worker-failure.sh
+./scripts/demo-leader-failure.sh
+python3 scripts/lib/demo-support.py summarize results/nam06-recovery-metrics.csv
+```
+
+Each script builds and starts its own three-scheduler/three-worker Compose project,
+uses allocated localhost ports, discovers the actual leader, asserts the result,
+and removes its containers on exit. Existing Compose stacks are left alone. Failure
+demos append monotonic elapsed times to the ignored CSV above. Follower catch-up
+and stale-report replay are verified by packaged-process tests. See the
+[NAM-06 runbook and measured evidence](docs/NAM-06.md) for timeouts, cleanup,
+repeatability, limitations and pending Docker runtime verification.
 
 ## Development workflow
 

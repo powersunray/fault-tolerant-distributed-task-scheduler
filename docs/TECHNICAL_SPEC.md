@@ -678,9 +678,11 @@ coordination -> registry -> repository. Heartbeat/re-registration before the che
 prevents recovery. `SUSPECTED` and unknown workers are skipped. Recovery uses the
 existing `DISPATCH_INTERVAL_MS`; bounded in-flight assignment calls may delay scans.
 
-BIEU-05 measures real worker kill/restart using a fixed in-process leader. Worker
-leader routing, incarnation fencing and replicated recovery are not added. A worker
-restart before recovery may hide lost execution under the same ID. See `docs/BIEU-04.md`.
+BIEU-05 measures real worker kill/restart using a fixed in-process leader. NAM-06
+adds real three-scheduler failure scenarios and leader-aware worker routing, with
+recovery through committed task events. Incarnation fencing remains absent: a
+worker restart before recovery may hide lost execution under the same ID. See
+`docs/BIEU-04.md` and the NAM-06 runbook.
 
 ### 12.2 Result arrives after reassignment
 
@@ -1152,6 +1154,17 @@ polling operation, including each existing leader-routing call's remaining budge
 This does not change default routing behavior for other callers. Docker Compose
 runtime validation remains a separate layer when a Docker daemon is available.
 
+Phase 3 adds `CombinedFailureProcessIT`: signal the ready leader and owning worker
+before reattachment, observe committed takeover requeue, complete attempt 2 on a
+different worker, and reject a delayed attempt-1 result. It shares `ProcessCluster`
+with the other packaged scenarios and uses bounded observations, not blind sleeps.
+
+`RecoveryMeasurements` uses `System.nanoTime()` to record the seven recovery/catch-up
+durations in section 22, plus paired-failure completion. Output defaults to
+`worker/target/nam06-recovery-metrics.csv`; `-Dnam06.metrics.path=<absolute_path>` and
+`-Dnam06.run.id=<id>` select a shared evidence file and run label. Existing BIEU-05
+measurements are preserved. See [NAM-06](NAM-06.md) for three-run evidence and limits.
+
 ### 20.3 Optional advanced test — partition
 
 For a 3-node cluster:
@@ -1184,6 +1197,15 @@ Recommended final demo sequence:
 
 This demo is more important than adding cosmetic UI features.
 
+Executable entry points are `scripts/demo-normal.sh`, `demo-worker-failure.sh` and
+`demo-leader-failure.sh`. Each builds an isolated project from the base Compose
+topology, allocates host ports, discovers the ready leader, uses the public CLI and
+bounded polling, asserts its expected result/attempt, and removes its own containers
+on exit. Failure demos record monotonic durations in ignored
+`results/nam06-recovery-metrics.csv`. Stale-result replay and follower-local catch-up
+remain automated packaged-process assertions; no production testing backdoor is
+added. Docker runtime execution remains pending when no daemon is available.
+
 ---
 
 ## 22. Performance / Evaluation Metrics
@@ -1202,6 +1224,24 @@ Suggested metrics:
 - message count for election or replication experiment if convenient.
 
 Results should be reported with the actual machine and Docker configuration used.
+
+NAM-06 records these poll-observed elapsed durations, in milliseconds:
+
+- `leader_kill_to_new_leader_ms`: before the kill request to a replacement ready leader;
+- `leader_kill_to_worker_reregister_ms`: to observing the surviving worker's new registration ACK;
+- `leader_kill_to_completion_ms`: to client-observed completion at attempt 1;
+- `worker_kill_to_requeue_ms`: to observing committed recovery;
+- `worker_kill_to_attempt2_running_ms`: to client-observed `RUNNING` attempt 2;
+- `worker_kill_to_completion_ms`: to completion of attempt 2;
+- `follower_restart_to_catchup_ms`: before process start to the restarted follower's local applied convergence.
+
+All durations for an observer use one monotonic clock, not log wall timestamps.
+CSV schema: `scenario,run,metric,value_ms,old_leader,new_leader,worker,attempt`.
+The Java tests use `System.nanoTime()`; demo helpers use Python `time.monotonic_ns()`.
+These include polling, routing and process scheduling delay. In a surviving-worker
+failover the computation continues; completion timing is not physical task resume.
+Report every run and min/median/max with configuration; three runs are descriptive
+evidence, not a benchmark or service guarantee. Generated CSVs are not committed.
 
 ---
 

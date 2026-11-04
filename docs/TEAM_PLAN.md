@@ -94,6 +94,11 @@ Deliverables:
 - final architecture/results consolidation;
 - coordinate first complete report/slides draft.
 
+Engineering integration includes leader-aware workers, repeatable packaged-process
+failure scenarios, isolated Compose demo scripts and monotonic recovery observations.
+See [NAM-06 runbook](NAM-06.md). Container runtime verification remains pending when
+Docker is unavailable; report/slides and final regression/review remain separate.
+
 ---
 
 ## Tran Lam Bieu — Worker subsystem and worker-failure recovery
@@ -144,8 +149,8 @@ Acceptance:
 Implementation: BIEU-04 recovery and BIEU-05 tests/measurements are implemented and
 validated by CI, including deterministic and real-process recovery tests; see
 [BIEU-04/05](BIEU-04.md). Full three-scheduler Compose runtime recovery remains
-unverified and deferred to NAM-06 integration, together with automatic worker
-leader routing.
+unverified pending NAM-06 container execution. Automatic worker leader routing is
+implemented by NAM-06 Phase 1.
 
 Deliverables:
 - identify tasks owned by failed worker;

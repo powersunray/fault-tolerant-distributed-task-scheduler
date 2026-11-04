@@ -94,6 +94,16 @@ final class ProcessCluster implements AutoCloseable {
     void stopWorker(String id) throws Exception { kill(workers.get(id)); }
     void stopScheduler(String id) throws Exception { kill(schedulers.get(id)); }
 
+    /** Signal both failures before waiting for either exit; do not spend an election window waiting on the leader. */
+    void stopLeaderAndWorker(String leader, String worker) throws Exception {
+        var schedulerProcess = schedulers.get(leader);
+        var workerProcess = workers.get(worker);
+        schedulerProcess.destroyForcibly();
+        workerProcess.destroyForcibly();
+        assertTrue(schedulerProcess.waitFor(5, TimeUnit.SECONDS));
+        assertTrue(workerProcess.waitFor(5, TimeUnit.SECONDS));
+    }
+
     String readyLeader() {
         var ready = new ArrayList<String>();
         for (String id : ports.keySet()) {

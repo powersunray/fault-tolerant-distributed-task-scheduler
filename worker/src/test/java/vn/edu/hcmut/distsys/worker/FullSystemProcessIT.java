@@ -19,6 +19,7 @@ class FullSystemProcessIT {
 
     @Test void normalWorkerFailureLeaderFailureAndFollowerRestartRemainCorrectEndToEnd() throws Exception {
         try (var cluster = new ProcessCluster(temporary, 3)) {
+            var measurements = new RecoveryMeasurements();
             try {
                 cluster.start(true); // Workers retry before schedulers start in a different order.
                 String leader = cluster.awaitReadyLeader();
@@ -54,6 +55,7 @@ class FullSystemProcessIT {
                 Task first = cluster.awaitTask(recoveryId, t -> t.getStatus() == TaskStatus.RUNNING, "worker failure attempt 1");
                 assertEquals(1, first.getAttempt());
                 String failedWorker = first.getAssignedWorkerId();
+                long workerKilled = measurements.start();
                 cluster.stopWorker(failedWorker);
                 cluster.await(() -> {
                     String current = cluster.readyLeader();
@@ -61,12 +63,17 @@ class FullSystemProcessIT {
                 },
                         "failed worker liveness detection");
                 cluster.awaitCommittedEvent(recoveryId, TaskEvent.EventCase.REQUEUED, 1);
+                measurements.record("worker-failure", "worker_kill_to_requeue_ms", workerKilled, leader, leader, failedWorker, 1);
                 Task second = cluster.awaitTask(recoveryId, t -> t.getStatus() == TaskStatus.RUNNING && t.getAttempt() == 2,
                         "replacement running attempt 2");
                 assertNotEquals(first.getAssignedWorkerId(), second.getAssignedWorkerId());
+                measurements.record("worker-failure", "worker_kill_to_attempt2_running_ms", workerKilled,
+                        leader, leader, second.getAssignedWorkerId(), 2);
                 assertFalse(cluster.replay(first, "delayed-attempt-1"));
                 assertEquals(second, cluster.query(recoveryId));
                 cluster.awaitCompleted(recoveryId, 2, "Slept 5000 ms");
+                measurements.record("worker-failure", "worker_kill_to_completion_ms", workerKilled,
+                        leader, leader, second.getAssignedWorkerId(), 2);
                 cluster.restartWorker(failedWorker);
                 cluster.awaitWorkersRegistered(cluster.awaitReadyLeader());
                 System.out.println("SCENARIO_WORKER_FAILURE PASSED attempt=2 status=COMPLETED stale_rejected=true");
@@ -80,14 +87,18 @@ class FullSystemProcessIT {
                 long pid = cluster.workerPid(owner);
                 int registrationOffset = cluster.log(owner).length();
                 String unchangedAddresses = cluster.addresses;
+                long leaderKilled = measurements.start();
                 cluster.stopScheduler(oldLeader);
                 String replacement = cluster.awaitReplacement(oldLeader);
+                measurements.record("leader-failure", "leader_kill_to_new_leader_ms", leaderKilled, oldLeader, replacement, owner, 1);
                 assertNotEquals(oldLeader, replacement);
                 cluster.awaitReregistration(owner, replacement, registrationOffset);
+                measurements.record("leader-failure", "leader_kill_to_worker_reregister_ms", leaderKilled, oldLeader, replacement, owner, 1);
                 assertEquals(1, cluster.query(failoverId).getAttempt());
                 assertEquals(TaskStatus.RUNNING, cluster.query(failoverId).getStatus());
                 assertEquals(failoverId, cluster.submit("leader-failure", "SLEEP 8000").getTaskId());
                 Task survived = cluster.awaitCompleted(failoverId, 1, "Slept 8000 ms");
+                measurements.record("leader-failure", "leader_kill_to_completion_ms", leaderKilled, oldLeader, replacement, owner, 1);
                 assertEquals(owner, survived.getAssignedWorkerId());
                 assertEquals(pid, cluster.workerPid(owner)); assertTrue(cluster.workerAlive(owner));
                 assertEquals(unchangedAddresses, cluster.addresses);
@@ -106,11 +117,14 @@ class FullSystemProcessIT {
                 Task whileStopped = cluster.awaitCompleted(cluster.submit("while-follower-stopped", "FIBONACCI 12").getTaskId(), 1, "144");
                 long barrier = cluster.commitIndex(followerLeader);
                 assertTrue(barrier > 0);
+                long followerRestarted = measurements.start();
                 cluster.startScheduler(follower);
                 cluster.await(() -> cluster.log(follower).contains("ready=false commitIndex=0 lastLogIndex=0"), "empty follower restart");
                 cluster.awaitConverged(follower, whileStopped, barrier);
                 cluster.awaitConverged(follower, normal, barrier);
                 cluster.awaitConverged(follower, survived, barrier);
+                measurements.record("follower-restart", "follower_restart_to_catchup_ms", followerRestarted,
+                        followerLeader, followerLeader, whileStopped.getAssignedWorkerId(), 1);
                 assertTrue(cluster.log(follower).contains("role=FOLLOWER ready=false"));
                 System.out.println("SCENARIO_FOLLOWER_RESTART PASSED follower=" + follower + " local_commit_barrier=" + barrier
                         + " attempt=1 status=COMPLETED local_state_verified=true");

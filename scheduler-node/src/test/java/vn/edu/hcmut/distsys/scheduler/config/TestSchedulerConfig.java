@@ -202,7 +202,7 @@ class TestSchedulerConfig {
     void duplicateNodeIdInDirectConstruction() {
         assertThrows(ConfigException.class, () -> new SchedulerConfig(
                 "node-1", 50051, List.of(new PeerAddress("node-2", "a", 1), new PeerAddress("node-2", "b", 2)), 500,
-                1500, 3000));
+                1500, 3000, 3000));
     }
     
     @ParameterizedTest(name = "heartbeat={0}, min={1}, max={2} -> rejected by {3}")
@@ -215,14 +215,14 @@ class TestSchedulerConfig {
       })
       void rejectsInvalidTimeoutRelations(int heartbeat, int min, int max, String expectedVar) {
           ConfigException e = assertThrows(ConfigException.class, () -> new SchedulerConfig(
-                  "node-1", 50051, List.of(new PeerAddress("node-2", "a", 1)), heartbeat, min, max));
+                  "node-1", 50051, List.of(new PeerAddress("node-2", "a", 1)), heartbeat, min, max, 3000));
           assertTrue(e.getMessage().startsWith(expectedVar));
       }
 
       @Test
       void acceptsTimeoutsJustInsideBoundaries() {
           SchedulerConfig config = new SchedulerConfig(
-                  "node-1", 50051, List.of(new PeerAddress("node-2", "a", 1)), 1499, 1500, 1501);
+                  "node-1", 50051, List.of(new PeerAddress("node-2", "a", 1)), 1499, 1500, 1501, 3000);
 
           assertEquals(1499, config.heartbeatIntervalMs());
           assertEquals(1500, config.electionTimeoutMinMs());

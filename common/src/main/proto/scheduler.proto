@@ -102,19 +102,11 @@ message TaskStartedResponse {
   bool accepted = 1;
 }
 
-message SchedulerHeartbeatRequest {
-  string leader_id = 1;
-  int64 term = 2;
-}
-
-message SchedulerHeartbeatResponse {
-  bool accepted = 1;
-  int64 current_term = 2;
-}
-
 message VoteRequest {
   string candidate_id = 1;
   int64 term = 2;
+  int64 last_log_index = 3;
+  int64 last_log_term = 4;
 }
 
 message VoteResponse {
@@ -122,21 +114,98 @@ message VoteResponse {
   int64 current_term = 2;
 }
 
-message TaskStateEntry {
+// Scheduler-state events. The leader settles every generated value (IDs, timestamps,
+// attempt numbers) before appending, so replaying an event is deterministic on every
+// node. Each event states the condition under which it takes effect; an event whose
+// condition no longer holds when it is applied has no effect, on every node alike.
+
+// Appended by a new leader so entries of older terms can commit (spec section 10.5).
+message NoOpEvent {}
+
+// Takes effect unless client_request_id is already known.
+message TaskSubmittedEvent {
+  string task_id = 1;
+  string client_request_id = 2;
+  string payload = 3;
+  int64 at_ms = 4;
+}
+
+// Takes effect if the task is PENDING with attempt - 1 consumed attempts.
+message TaskAssignedEvent {
+  string task_id = 1;
+  string worker_id = 2;
+  int32 attempt = 3;
+  int64 at_ms = 4;
+}
+
+// Takes effect if the task is ASSIGNED to this worker and attempt.
+message TaskRunningEvent {
+  string task_id = 1;
+  string worker_id = 2;
+  int32 attempt = 3;
+  int64 at_ms = 4;
+}
+
+// Takes effect if the task is RUNNING on this worker and attempt.
+message TaskFinishedEvent {
+  string task_id = 1;
+  string worker_id = 2;
+  int32 attempt = 3;
+  bool success = 4;
+  string result = 5;
+  int64 at_ms = 6;
+}
+
+// Takes effect if the task still has this status, worker and attempt.
+message TaskRequeuedEvent {
+  string task_id = 1;
+  TaskStatus expected_status = 2;
+  string worker_id = 3;
+  int32 attempt = 4;
+  int64 at_ms = 5;
+}
+
+// Takes effect if the task is still PENDING with this attempt.
+message TaskAttemptsExhaustedEvent {
+  string task_id = 1;
+  int32 attempt = 2;
+  string reason = 3;
+  int64 at_ms = 4;
+}
+
+message TaskEvent {
+  oneof event {
+    NoOpEvent no_op = 1;
+    TaskSubmittedEvent submitted = 2;
+    TaskAssignedEvent assigned = 3;
+    TaskRunningEvent running = 4;
+    TaskFinishedEvent finished = 5;
+    TaskRequeuedEvent requeued = 6;
+    TaskAttemptsExhaustedEvent attempts_exhausted = 7;
+  }
+}
+
+message LogEntry {
   int64 index = 1;
   int64 term = 2;
-  Task task = 3;
+  TaskEvent event = 3;
 }
 
-message ReplicateTaskStateRequest {
+// Also the leader heartbeat: a request with no entries still carries term and commit index.
+message AppendEntriesRequest {
   string leader_id = 1;
   int64 term = 2;
-  TaskStateEntry entry = 3;
+  int64 prev_log_index = 3;
+  int64 prev_log_term = 4;
+  repeated LogEntry entries = 5;
+  int64 leader_commit = 6;
 }
 
-message ReplicateTaskStateResponse {
+message AppendEntriesResponse {
   bool accepted = 1;
   int64 current_term = 2;
+  // Lets a leader skip back over a lagging follower without one round trip per entry.
+  int64 last_log_index = 3;
 }
 
 service ClientSchedulerService {
@@ -156,7 +225,6 @@ service SchedulerWorkerService {
 }
 
 service SchedulerCoordinationService {
-  rpc SendHeartbeat(SchedulerHeartbeatRequest) returns (SchedulerHeartbeatResponse);
   rpc RequestVote(VoteRequest) returns (VoteResponse);
-  rpc ReplicateTaskState(ReplicateTaskStateRequest) returns (ReplicateTaskStateResponse);
+  rpc AppendEntries(AppendEntriesRequest) returns (AppendEntriesResponse);
 }

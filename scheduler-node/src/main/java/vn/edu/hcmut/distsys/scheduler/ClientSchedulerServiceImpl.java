@@ -10,23 +10,40 @@ import vn.edu.hcmut.distsys.proto.GetTaskStatusRequest;
 import vn.edu.hcmut.distsys.proto.GetTaskStatusResponse;
 import vn.edu.hcmut.distsys.scheduler.coordination.CoordinationState;
 import vn.edu.hcmut.distsys.scheduler.coordination.Role;
+import vn.edu.hcmut.distsys.scheduler.replication.NotLeaderException;
+import vn.edu.hcmut.distsys.scheduler.replication.TaskCommands;
+import vn.edu.hcmut.distsys.scheduler.replication.TaskEventProposer;
 import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
+import vn.edu.hcmut.distsys.scheduler.task.TaskRecord;
 import vn.edu.hcmut.distsys.rpc.LeaderRouting;
 
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeoutException;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
-/** Leader-routed client RPCs over process-local state, pending HUY-04 replication. */
+/**
+ * Leader-routed client RPCs. A submission is answered only after it commits; a client that
+ * gets UNAVAILABLE retries with the same client_request_id, which cannot create a second task.
+ */
 public final class ClientSchedulerServiceImpl
         extends ClientSchedulerServiceGrpc.ClientSchedulerServiceImplBase {
     private static final Logger LOGGER = Logger.getLogger(ClientSchedulerServiceImpl.class.getName());
     private final InMemoryTaskRepository repository;
     private final CoordinationState coordination;
+    private final TaskCommands commands;
 
+    /** Lower-level entry point: submissions apply without a log. */
     public ClientSchedulerServiceImpl(InMemoryTaskRepository repository, CoordinationState coordination) {
+        this(repository, coordination, new TaskCommands(repository, TaskEventProposer.local(repository)));
+    }
+
+    public ClientSchedulerServiceImpl(InMemoryTaskRepository repository, CoordinationState coordination,
+                                      TaskCommands commands) {
         this.repository = Objects.requireNonNull(repository, "repository");
         this.coordination = Objects.requireNonNull(coordination, "coordination");
+        this.commands = Objects.requireNonNull(commands, "commands");
     }
 
     @Override
@@ -34,17 +51,12 @@ public final class ClientSchedulerServiceImpl
             SubmitTaskRequest request,
             StreamObserver<SubmitTaskResponse> responseObserver) {
 
-        SubmitTaskResponse response;
+        CompletableFuture<TaskRecord> submitted;
         try {
-            // Serialize the short authority check/mutation with step-down, never the RPC response.
+            // Serialize the short authority check/proposal with step-down, never the commit wait.
             synchronized (coordination) {
                 requireLeader();
-                var task = repository.createOrGetExisting(request.getClientRequestId(), request.getPayload());
-                response = SubmitTaskResponse.newBuilder()
-                        .setTaskId(task.taskId())
-                        .setStatus(TaskProtoMapper.toProto(task.state()))
-                        .setLeaderId(coordination.nodeId())
-                        .build();
+                submitted = commands.submit(request.getClientRequestId(), request.getPayload());
             }
         } catch (StatusRuntimeException exception) {
             responseObserver.onError(exception);
@@ -56,8 +68,18 @@ public final class ClientSchedulerServiceImpl
             reportInternalError(responseObserver, exception);
             return;
         }
-        responseObserver.onNext(response);
-        responseObserver.onCompleted();
+        submitted.whenComplete((task, error) -> {
+            if (error != null) {
+                reportSubmitFailure(responseObserver, TaskCommands.unwrap(error));
+                return;
+            }
+            responseObserver.onNext(SubmitTaskResponse.newBuilder()
+                    .setTaskId(task.taskId())
+                    .setStatus(TaskProtoMapper.toProto(task.state()))
+                    .setLeaderId(coordination.nodeId())
+                    .build());
+            responseObserver.onCompleted();
+        });
     }
 
     @Override
@@ -66,6 +88,10 @@ public final class ClientSchedulerServiceImpl
         try {
             synchronized (coordination) {
                 requireLeader();
+                if (!commands.isReady()) {
+                    // Leading, but entries of older terms may still be unapplied here.
+                    throw Status.UNAVAILABLE.withDescription("Leader is still catching up").asRuntimeException();
+                }
                 if (request.getTaskId().isBlank()) {
                     throw Status.INVALID_ARGUMENT.withDescription("task_id must not be blank").asRuntimeException();
                 }
@@ -89,6 +115,19 @@ public final class ClientSchedulerServiceImpl
         var snapshot = coordination.snapshot();
         if (snapshot.role() != Role.LEADER) {
             throw LeaderRouting.notLeader(snapshot.leaderId());
+        }
+    }
+
+    private void reportSubmitFailure(StreamObserver<?> observer, Throwable error) {
+        if (error instanceof IllegalArgumentException) {
+            observer.onError(Status.INVALID_ARGUMENT.withDescription(error.getMessage()).asRuntimeException());
+        } else if (error instanceof NotLeaderException notLeader) {
+            observer.onError(LeaderRouting.notLeader(notLeader.leaderHint()));
+        } else if (error instanceof TimeoutException) {
+            observer.onError(Status.UNAVAILABLE.withDescription("Commit not confirmed by a majority").asRuntimeException());
+        } else {
+            LOGGER.log(Level.SEVERE, "Client scheduler operation failed", error);
+            observer.onError(Status.INTERNAL.withDescription("Scheduler operation failed").asRuntimeException());
         }
     }
 

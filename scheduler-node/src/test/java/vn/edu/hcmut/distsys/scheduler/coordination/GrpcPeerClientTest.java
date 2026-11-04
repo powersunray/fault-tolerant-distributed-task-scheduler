@@ -4,12 +4,14 @@ import io.grpc.Server;
 import io.grpc.ServerBuilder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import vn.edu.hcmut.distsys.proto.SchedulerHeartbeatRequest;
-import vn.edu.hcmut.distsys.proto.SchedulerHeartbeatResponse;
+import vn.edu.hcmut.distsys.proto.AppendEntriesRequest;
+import vn.edu.hcmut.distsys.proto.AppendEntriesResponse;
 import vn.edu.hcmut.distsys.proto.VoteRequest;
 import vn.edu.hcmut.distsys.proto.VoteResponse;
 import vn.edu.hcmut.distsys.scheduler.SchedulerCoordinationServiceImpl;
 import vn.edu.hcmut.distsys.scheduler.config.PeerAddress;
+import vn.edu.hcmut.distsys.scheduler.replication.ReplicatedTaskLog;
+import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
 
 import java.net.ServerSocket;
 import java.util.List;
@@ -59,8 +61,8 @@ class GrpcPeerClientTest {
     void heartbeatRoundTripsThroughGrpc() throws Exception {
         startVoterServer();
 
-        SchedulerHeartbeatResponse response = client.sendHeartbeat(
-                SchedulerHeartbeatRequest.newBuilder().setLeaderId("node-1").setTerm(2).build())
+        AppendEntriesResponse response = client.appendEntries(
+                AppendEntriesRequest.newBuilder().setLeaderId("node-1").setTerm(2).build())
                 .get(5, TimeUnit.SECONDS);
 
         assertTrue(response.getAccepted());
@@ -69,7 +71,8 @@ class GrpcPeerClientTest {
     }
 
     private void startVoterServer() throws Exception {
-        ElectionManager voter = new ElectionManager(voterState, List.of(), 3_600_000, 3_600_000, 3_600_000,
+        ElectionManager voter = new ElectionManager(voterState, List.of(),
+                new ReplicatedTaskLog(voterState, List.of(), new InMemoryTaskRepository(), Runnable::run, 1_000), 3_600_000, 3_600_000, 3_600_000,
                 new Random(1), timer, (nodeId, term) -> { });
         server = ServerBuilder.forPort(0)
                 .addService(new SchedulerCoordinationServiceImpl(voter))

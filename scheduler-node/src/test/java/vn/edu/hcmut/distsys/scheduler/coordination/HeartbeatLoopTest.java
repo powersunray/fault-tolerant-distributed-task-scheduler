@@ -1,10 +1,12 @@
 package vn.edu.hcmut.distsys.scheduler.coordination;
 
 import org.junit.jupiter.api.Test;
-import vn.edu.hcmut.distsys.proto.SchedulerHeartbeatRequest;
-import vn.edu.hcmut.distsys.proto.SchedulerHeartbeatResponse;
+import vn.edu.hcmut.distsys.proto.AppendEntriesRequest;
+import vn.edu.hcmut.distsys.proto.AppendEntriesResponse;
 import vn.edu.hcmut.distsys.proto.VoteRequest;
 import vn.edu.hcmut.distsys.proto.VoteResponse;
+import vn.edu.hcmut.distsys.scheduler.replication.ReplicatedTaskLog;
+import vn.edu.hcmut.distsys.scheduler.task.InMemoryTaskRepository;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -76,7 +78,8 @@ class HeartbeatLoopTest {
     }
 
     private static ElectionManager election(CoordinationState state, PeerClient peer, RecordingTimer timer) {
-        return new ElectionManager(state, List.of(peer), NEVER_MS, NEVER_MS, NEVER_MS,
+        var log = new ReplicatedTaskLog(state, List.of(peer), new InMemoryTaskRepository(), Runnable::run, 1_000);
+        return new ElectionManager(state, List.of(peer), log, NEVER_MS, NEVER_MS, NEVER_MS,
                 new Random(1), timer, (nodeId, term) -> { });
     }
 
@@ -98,7 +101,7 @@ class HeartbeatLoopTest {
     }
 
     private static final class ScriptedPeer implements PeerClient {
-        private Consumer<SchedulerHeartbeatRequest> onHeartbeat = request -> { };
+        private Consumer<AppendEntriesRequest> onHeartbeat = request -> { };
 
         @Override
         public String peerId() {
@@ -112,9 +115,9 @@ class HeartbeatLoopTest {
         }
 
         @Override
-        public CompletableFuture<SchedulerHeartbeatResponse> sendHeartbeat(SchedulerHeartbeatRequest request) {
+        public CompletableFuture<AppendEntriesResponse> appendEntries(AppendEntriesRequest request) {
             onHeartbeat.accept(request);
-            return CompletableFuture.completedFuture(SchedulerHeartbeatResponse.newBuilder()
+            return CompletableFuture.completedFuture(AppendEntriesResponse.newBuilder()
                     .setAccepted(true).setCurrentTerm(request.getTerm()).build());
         }
 

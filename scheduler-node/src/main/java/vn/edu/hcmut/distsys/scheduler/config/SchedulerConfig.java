@@ -10,12 +10,14 @@ public record SchedulerConfig(
     List<PeerAddress> peerList,
     int heartbeatIntervalMs,
     int electionTimeoutMinMs,
-    int electionTimeoutMaxMs
+    int electionTimeoutMaxMs,
+    int commitTimeoutMs
 ) {
     public static final int DEFAULT_PORT = 50051;
     public static final int DEFAULT_HEARTBEAT_INTERVAL_MS = 500;
     public static final int DEFAULT_ELECTION_TIMEOUT_MIN_MS = 1500;
     public static final int DEFAULT_ELECTION_TIMEOUT_MAX_MS = 3000;
+    public static final int DEFAULT_COMMIT_TIMEOUT_MS = 3000;
     
     public SchedulerConfig {
         peerList = List.copyOf(peerList);
@@ -43,7 +45,8 @@ public record SchedulerConfig(
             parsePeers(required(configMap, "PEER_LIST")),
             optionalInt(configMap, "HEARTBEAT_INTERVAL_MS", DEFAULT_HEARTBEAT_INTERVAL_MS, 1, Integer.MAX_VALUE),
             optionalInt(configMap, "ELECTION_TIMEOUT_MIN_MS", DEFAULT_ELECTION_TIMEOUT_MIN_MS, 1, Integer.MAX_VALUE),
-            optionalInt(configMap, "ELECTION_TIMEOUT_MAX_MS", DEFAULT_ELECTION_TIMEOUT_MAX_MS, 1, Integer.MAX_VALUE)
+            optionalInt(configMap, "ELECTION_TIMEOUT_MAX_MS", DEFAULT_ELECTION_TIMEOUT_MAX_MS, 1, Integer.MAX_VALUE),
+            optionalInt(configMap, "COMMIT_TIMEOUT_MS", DEFAULT_COMMIT_TIMEOUT_MS, 1, Integer.MAX_VALUE)
         );
     }
 

@@ -6,6 +6,39 @@
 
 ## What already works
 
+### NAM-06 Phase 2: packaged full-system scenarios and client CLI
+
+`FullSystemProcessIT` shares one dynamic-port cluster of three scheduler JVMs and
+three worker JVMs through `ProcessCluster`, also reused by `WorkerLeaderFailoverIT`.
+Workers start before schedulers and retry through arbitrary startup/election order.
+The real leader-aware client verifies executable tasks, replicated idempotency,
+worker crash/reassignment to attempt 2, stale-result rejection, and leader failure
+with the same worker process completing attempt 1. It then restarts a follower
+empty, verifies that follower's local applied state, and checks that an isolated
+leader cannot commit a new submission without a majority. All waits are bounded;
+failures dump process logs. The optional simultaneous leader/worker crash scenario
+remains outside this focused sequence.
+
+`TaskClient` now supports `submit <client_request_id> <payload...>`,
+`status <task_id>`, and `wait <task_id> [timeout_seconds]` through the existing
+leader-aware client. The packaged executable JAR prints stable single-line fields
+with UTF-8 form-encoded values. Wait has a finite overall deadline. See README
+for commands and exit codes. The old invalid fixed demo payload is removed.
+
+`SCHEDULER_DIAGNOSTICS=true` enables a narrow, read-only local interceptor; it is
+off by default. `LOCAL_STATE` reports role/readiness and log indices; `LOCAL_TASK`
+contains locally applied task snapshots and client keys observed by the
+interceptor; `COMMITTED_EVENT` reports received entries only after local commit.
+Protobuf values are URL-safe Base64. This is observational output, not a complete
+audit log or a new control RPC. Follower catch-up assertions read that restarted
+process's output, not a leader-routed status query. Network responses and output
+remain outside coordination locks. Consensus and task transitions are unchanged.
+
+Compose retains three schedulers, static peer lists, and three workers with full
+scheduler endpoint lists. Full Compose runtime execution still requires a usable
+Docker daemon. Polished demo scripts and final measurement/report work remain
+later phases.
+
 ### NAM-06 Phase 1: worker leader routing
 
 All production worker RPCs require a ready leader (the current-term no-op has
@@ -200,8 +233,8 @@ behavior are preserved once the request reaches a leader. With HUY-04 the idempo
 index is replicated state and survives leader failure, but it is not persisted
 (`docs/TECHNICAL_SPEC.md` section 10.6).
 
-The client CLI still submits a fixed request ID/payload; its scheduler endpoints
-are configurable and leader discovery is automatic.
+The client CLI accepts explicit request IDs/payloads and status/wait commands;
+its scheduler endpoints are configurable and leader discovery is automatic.
 NAM-03 dispatches submitted tasks; workers execute tasks and report results through BIEU-02. NAM-02 tests cover
 atomic repository creation, mapping, and real loopback gRPC submission/query/error
 behavior, including concurrent duplicate submissions.
@@ -410,9 +443,6 @@ Read in this order:
 
 ## Not implemented yet
 
-- majority commit;
-- follower catch-up;
-- multi-process failure tests (unit and loopback gRPC tests exist in `scheduler-node`);
 - experiment scripts and final demo automation.
 
 ## Known temporary hard-coding
@@ -420,7 +450,6 @@ Read in this order:
 These are intentional smoke-test shortcuts and should disappear during implementation:
 
 - worker smoke client connects to `localhost:50061`;
-- client request ID and payload are fixed;
 - worker smoke task is fixed;
 
 Do not build new logic that depends on these hard-coded values. Move addresses, node IDs, and timing values to configuration/environment variables as features are implemented.

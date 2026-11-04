@@ -1130,6 +1130,28 @@ All integration tests should run against multiple real node processes/containers
 3. restart follower;
 4. verify follower catches up before becoming schedulable.
 
+### 20.2.1 NAM-06 packaged system verification
+
+NAM-06 Phase 2 adds `FullSystemProcessIT`, using packaged scheduler/worker/client
+JARs over real gRPC with dynamic ports. One reusable process fixture covers normal
+execution and replicated submission idempotency, worker failure and stale-attempt
+suppression, leader failure preserving a surviving worker's attempt 1, empty
+follower restart/catch-up, and no-majority mutation rejection. Existing component
+tests retain commit-before-delivery and current-term commit-rule assertions.
+
+The optional `SCHEDULER_DIAGNOSTICS=true` interceptor emits local role/readiness,
+commit/log indices, observed task snapshots, and received committed events. Tests
+decode these observations to verify a follower's local state and committed
+requeue transitions that may be too brief to observe through client polling.
+Diagnostics are off by default, do not mutate scheduler state, and add no RPC.
+They are not a persistent or complete event log. Task/result fields in diagnostic
+records use URL-safe Base64 Protobuf; client CLI fields use UTF-8 form encoding.
+
+The minimal executable CLI supports submit/status/wait. Wait bounds its entire
+polling operation, including each existing leader-routing call's remaining budget.
+This does not change default routing behavior for other callers. Docker Compose
+runtime validation remains a separate layer when a Docker daemon is available.
+
 ### 20.3 Optional advanced test — partition
 
 For a 3-node cluster:

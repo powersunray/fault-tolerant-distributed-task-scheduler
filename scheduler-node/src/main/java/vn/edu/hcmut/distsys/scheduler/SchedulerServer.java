@@ -78,13 +78,17 @@ public class SchedulerServer {
                 electionTimer,
                 (nodeId, term) -> { /* already logged by ElectionManager */ });
 
-        Server server =
+        var serverBuilder =
                 ServerBuilder.forPort(config.port())
                         .addService(new ClientSchedulerServiceImpl(repository, coordination, commands))
                         .addService(new WorkerSchedulerServiceImpl(workerRegistry, commands, coordination, authority))
-                        .addService(new SchedulerCoordinationServiceImpl(election))
-                        .build()
-                        .start();
+                        .addService(new SchedulerCoordinationServiceImpl(election));
+        if (Boolean.parseBoolean(System.getenv().getOrDefault("SCHEDULER_DIAGNOSTICS", "false"))) {
+            var diagnostics = new SchedulerDiagnostics(coordination, log, repository, System.out);
+            diagnostics.publish();
+            serverBuilder.intercept(diagnostics);
+        }
+        Server server = serverBuilder.build().start();
 
         System.out.println(
                 "[Scheduler] " + config.nodeId() + " gRPC server started on port " + config.port()

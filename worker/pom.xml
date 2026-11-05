@@ -15,6 +15,12 @@
     <dependencies>
         <dependency>
             <groupId>vn.edu.hcmut.distsys</groupId>
+            <artifactId>client</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>vn.edu.hcmut.distsys</groupId>
             <artifactId>scheduler-node</artifactId>
             <version>${project.version}</version>
             <scope>test</scope>

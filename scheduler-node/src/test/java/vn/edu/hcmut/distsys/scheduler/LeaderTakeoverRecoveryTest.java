@@ -54,6 +54,72 @@ class LeaderTakeoverRecoveryTest {
     }
 
     @Test
+    void retainedUnavailableWorkerCannotBypassTakeoverGrace() {
+        workers.register("live", "localhost", 1234);
+        time(20_000);
+        lead();
+        var running = inherited("a", "live", true);
+        try (var dispatcher = dispatcher()) {
+            dispatcher.dispatchOnce();
+            time(20_000 + GRACE_MS - 1);
+            dispatcher.dispatchOnce();
+            assertSame(running, tasks.findByTaskId("a").orElseThrow());
+            time(20_000 + GRACE_MS);
+            dispatcher.dispatchOnce();
+        }
+        assertEquals(TaskState.PENDING, tasks.findByTaskId("a").orElseThrow().state());
+        assertEquals(1, tasks.findByTaskId("a").orElseThrow().attempt());
+    }
+
+    @Test
+    void survivingWorkerRenewsExpiredLocalEntryDuringGraceAndKeepsAttemptOne() {
+        workers.register("live", "localhost", 1234);
+        time(20_000);
+        lead();
+        var running = inherited("a", "live", true);
+        try (var dispatcher = dispatcher()) {
+            dispatcher.dispatchOnce();
+            time(20_000 + GRACE_MS / 2);
+            workers.register("live", "localhost", 1234);
+            time(20_000 + GRACE_MS);
+            dispatcher.dispatchOnce();
+        }
+        assertSame(running, tasks.findByTaskId("a").orElseThrow());
+        assertTrue(delivered.isEmpty());
+    }
+
+    @Test
+    void currentLeaderAssignmentsDoNotReceiveInheritedTaskGrace() {
+        workers.register("gone", "localhost", 1234);
+        time(20_000);
+        lead();
+        try (var dispatcher = dispatcher()) {
+            dispatcher.dispatchOnce();
+            inherited("mine", "gone", true);
+            dispatcher.dispatchOnce();
+        }
+        assertEquals(TaskState.PENDING, tasks.findByTaskId("mine").orElseThrow().state());
+        assertEquals(1, tasks.findByTaskId("mine").orElseThrow().attempt());
+    }
+
+    @Test
+    void newerAssignmentOfAnInheritedTaskDoesNotReceiveTheOldAttemptGrace() {
+        workers.register("gone", "localhost", 1234);
+        time(20_000);
+        lead();
+        inherited("a", "gone", true);
+        try (var dispatcher = dispatcher()) {
+            dispatcher.dispatchOnce();
+            tasks.transition("a", TaskState.PENDING);
+            tasks.assign("a", "gone", 2);
+            tasks.reportStarted("a", "gone", 2);
+            dispatcher.dispatchOnce();
+        }
+        assertEquals(TaskState.PENDING, tasks.findByTaskId("a").orElseThrow().state());
+        assertEquals(2, tasks.findByTaskId("a").orElseThrow().attempt());
+    }
+
+    @Test
     void nothingIsRequeuedDuringTheGracePeriod() {
         lead();
         var assigned = inherited("a", "gone", false);

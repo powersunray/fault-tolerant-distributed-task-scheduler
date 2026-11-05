@@ -69,8 +69,13 @@ Therefore:
 - task IDs are globally unique;
 - state updates carry monotonically ordered log indices;
 - task attempts carry attempt numbers;
-- repeated client submissions use `client_request_id` for deduplication (currently process-local until HUY-04);
+- `client_request_id` idempotency is represented in replicated task state: matching
+  committed submissions retain the same logical task after leader failover, while
+  conflicting payloads under the same key return `INVALID_ARGUMENT`;
 - repeated/stale worker results are ignored safely.
+
+This is not persistent durability across simultaneous majority loss/restart:
+task state, log, terms and votes remain in memory (section 10.6).
 
 The execution model is therefore best described as:
 
@@ -678,9 +683,11 @@ coordination -> registry -> repository. Heartbeat/re-registration before the che
 prevents recovery. `SUSPECTED` and unknown workers are skipped. Recovery uses the
 existing `DISPATCH_INTERVAL_MS`; bounded in-flight assignment calls may delay scans.
 
-BIEU-05 measures real worker kill/restart using a fixed in-process leader. Worker
-leader routing, incarnation fencing and replicated recovery are not added. A worker
-restart before recovery may hide lost execution under the same ID. See `docs/BIEU-04.md`.
+BIEU-05 measures real worker kill/restart using a fixed in-process leader. NAM-06
+adds real three-scheduler failure scenarios and leader-aware worker routing, with
+recovery through committed task events. Incarnation fencing remains absent: a
+worker restart before recovery may hide lost execution under the same ID. See
+`docs/BIEU-04.md` and the NAM-06 runbook.
 
 ### 12.2 Result arrives after reassignment
 
@@ -804,12 +811,10 @@ observed. No network call holds the coordination monitor. A role change after th
 final check can still race delivery: worker assignments have no term fencing yet.
 No quorum-loss step-down, replicated log, or majority commit is introduced.
 
-Workers remain configured for one `SCHEDULER_HOST`/`SCHEDULER_PORT` (Compose uses
-`scheduler-1`). Their registration, heartbeat, and result RPC behavior is unchanged.
-The elected leader may have no worker entries if workers registered elsewhere;
-results also remain tied to that configured scheduler. Worker leader-aware routing,
-registry replication, and automatic failed-worker recovery are separate integration
-work. NAM-05 does not make worker RPCs leader-aware or recover old-leader tasks.
+NAM-06 Phase 1 extends worker routing to the full `SCHEDULER_ADDRESSES` list
+(section 13.3). Workers re-register with a ready leader and reconstruct its local,
+ephemeral worker registry; registry replication is not required. Deprecated
+single-endpoint worker configuration cannot follow leader changes.
 
 ### 13.2 CoordinationService
 
@@ -825,9 +830,33 @@ service CoordinationService {
 - heartbeat when no log entries are included;
 - replicated scheduler-state updates when entries are included.
 
-Implemented as `SchedulerCoordinationService` in `scheduler.proto`, with `VoteRequest`/`VoteResponse`. HUY-04 removed the unimplemented `ReplicateTaskState` and the separate scheduler `SendHeartbeat`; no module outside `scheduler-node` used them. `AppendEntriesResponse` returns `last_log_index` rather than `match_index`, because the leader computes the match from the request it sent. A node answering a worker `ReportTaskStarted`/`ReportTaskResult` while not leader returns `UNAVAILABLE`, which the worker retries.
+Implemented as `SchedulerCoordinationService` in `scheduler.proto`, with `VoteRequest`/`VoteResponse`. HUY-04 removed the unimplemented `ReplicateTaskState` and the separate scheduler `SendHeartbeat`; no module outside `scheduler-node` used them. `AppendEntriesResponse` returns `last_log_index` rather than `match_index`, because the leader computes the match from the request it sent. NAM-06 Phase 1 distinguishes worker report routing failure (`NOT_LEADER`) from commit uncertainty (`UNAVAILABLE`), as specified below.
 
 ### 13.3 WorkerService
+
+NAM-06 Phase 1 enforces ready-leader authority for all `WorkerSchedulerService`
+RPCs. Followers/candidates/unready leaders return `FAILED_PRECONDITION` with exact
+description `NOT_LEADER` and optional ASCII `leader-id` metadata; an unready leader
+omits a self-hint. Registration/heartbeat mutate only the ready leader's ephemeral
+registry. An unknown-worker heartbeat returns `accepted=false`, meaning re-register
+on that same leader. Task reports go through `TaskCommands` and majority commit:
+`NotLeaderException` maps to `NOT_LEADER`, commit timeout to `UNAVAILABLE`, and
+unexpected failures to `INTERNAL`. A committed stale/duplicate report returns
+`accepted=false`; workers do not seek another scheduler after that response.
+
+Workers share one routing client, leader cache, and single-flight registration
+state. `SCHEDULER_ADDRESSES` uses the client endpoint syntax/default from section
+13.1.1. Explicit legacy host/port configuration is supported only as deprecated
+single-endpoint mode, and cannot be combined with the address list. Retry timing
+remains worker-specific. Heartbeats use one bounded routing round per cycle;
+registration/reports retry transient failures with interruptible backoff while
+the worker lives. Each report is constructed once and retains task/worker/attempt,
+success, and result across retries. No replicated task state is written by routing.
+
+During takeover grace, ordinary worker recovery defers only inherited ownership
+observations still covered by grace, including retained unavailable registry entries.
+Assignments made by the current leader are not protected by an older attempt's
+grace. Registration cannot roll back a recovery event already proposed/committed.
 
 ```proto
 service WorkerService {
@@ -1108,6 +1137,39 @@ All integration tests should run against multiple real node processes/containers
 3. restart follower;
 4. verify follower catches up before becoming schedulable.
 
+### 20.2.1 NAM-06 packaged system verification
+
+NAM-06 Phase 2 adds `FullSystemProcessIT`, using packaged scheduler/worker/client
+JARs over real gRPC with dynamic ports. One reusable process fixture covers normal
+execution and replicated submission idempotency, worker failure and stale-attempt
+suppression, leader failure preserving a surviving worker's attempt 1, empty
+follower restart/catch-up, and no-majority mutation rejection. Existing component
+tests retain commit-before-delivery and current-term commit-rule assertions.
+
+The optional `SCHEDULER_DIAGNOSTICS=true` interceptor emits local role/readiness,
+commit/log indices, observed task snapshots, and received committed events. Tests
+decode these observations to verify a follower's local state and committed
+requeue transitions that may be too brief to observe through client polling.
+Diagnostics are off by default, do not mutate scheduler state, and add no RPC.
+They are not a persistent or complete event log. Task/result fields in diagnostic
+records use URL-safe Base64 Protobuf; client CLI fields use UTF-8 form encoding.
+
+The minimal executable CLI supports submit/status/wait. Wait bounds its entire
+polling operation, including each existing leader-routing call's remaining budget.
+This does not change default routing behavior for other callers. Docker Compose
+runtime validation remains a separate layer when a Docker daemon is available.
+
+Phase 3 adds `CombinedFailureProcessIT`: signal the ready leader and owning worker
+before reattachment, observe committed takeover requeue, complete attempt 2 on a
+different worker, and reject a delayed attempt-1 result. It shares `ProcessCluster`
+with the other packaged scenarios and uses bounded observations, not blind sleeps.
+
+`RecoveryMeasurements` uses `System.nanoTime()` to record the seven recovery/catch-up
+durations in section 22, plus paired-failure completion. Output defaults to
+`worker/target/nam06-recovery-metrics.csv`; `-Dnam06.metrics.path=<absolute_path>` and
+`-Dnam06.run.id=<id>` select a shared evidence file and run label. Existing BIEU-05
+measurements are preserved. See [NAM-06](NAM-06.md) for three-run evidence and limits.
+
 ### 20.3 Optional advanced test — partition
 
 For a 3-node cluster:
@@ -1140,6 +1202,17 @@ Recommended final demo sequence:
 
 This demo is more important than adding cosmetic UI features.
 
+Executable entry points are `scripts/demo-normal.sh`, `demo-worker-failure.sh` and
+`demo-leader-failure.sh`. Each builds an isolated project from the base Compose
+topology, allocates host ports, discovers the ready leader, uses the public CLI and
+bounded polling, asserts its expected result/attempt, and removes its own containers
+on exit. Failure demos record monotonic durations in ignored
+`results/nam06-recovery-metrics.csv`. Stale-result replay and follower-local catch-up
+remain automated packaged-process assertions; no production testing backdoor is
+added. Final NAM-06 Docker verification built images, started isolated six-container
+stacks, and passed all three demos with cleanup that preserved unrelated containers.
+See [NAM-06](NAM-06.md) for the separate one-run Docker observations.
+
 ---
 
 ## 22. Performance / Evaluation Metrics
@@ -1158,6 +1231,24 @@ Suggested metrics:
 - message count for election or replication experiment if convenient.
 
 Results should be reported with the actual machine and Docker configuration used.
+
+NAM-06 records these poll-observed elapsed durations, in milliseconds:
+
+- `leader_kill_to_new_leader_ms`: before the kill request to a replacement ready leader;
+- `leader_kill_to_worker_reregister_ms`: to observing the surviving worker's new registration ACK;
+- `leader_kill_to_completion_ms`: to client-observed completion at attempt 1;
+- `worker_kill_to_requeue_ms`: to observing committed recovery;
+- `worker_kill_to_attempt2_running_ms`: to client-observed `RUNNING` attempt 2;
+- `worker_kill_to_completion_ms`: to completion of attempt 2;
+- `follower_restart_to_catchup_ms`: before process start to the restarted follower's local applied convergence.
+
+All durations for an observer use one monotonic clock, not log wall timestamps.
+CSV schema: `scenario,run,metric,value_ms,old_leader,new_leader,worker,attempt`.
+The Java tests use `System.nanoTime()`; demo helpers use Python `time.monotonic_ns()`.
+These include polling, routing and process scheduling delay. In a surviving-worker
+failover the computation continues; completion timing is not physical task resume.
+Report every run and min/median/max with configuration; three runs are descriptive
+evidence, not a benchmark or service guarantee. Generated CSVs are not committed.
 
 ---
 

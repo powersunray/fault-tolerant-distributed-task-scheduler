@@ -1,6 +1,6 @@
-package vn.edu.hcmut.distsys.client;
+package vn.edu.hcmut.distsys.rpc;
 
-/** Client-reachable address; deliberately independent of the scheduler's PEER_LIST. */
+/** Scheduler endpoint address; deliberately independent of the scheduler's PEER_LIST. */
 public record SchedulerEndpoint(String id, String host, int port) {
     public SchedulerEndpoint {
         if (id == null || id.isBlank() || id.chars().anyMatch(Character::isWhitespace)

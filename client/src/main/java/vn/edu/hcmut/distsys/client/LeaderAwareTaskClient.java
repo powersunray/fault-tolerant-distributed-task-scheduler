@@ -1,5 +1,7 @@
 package vn.edu.hcmut.distsys.client;
 
+import vn.edu.hcmut.distsys.rpc.SchedulerEndpoint;
+
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.Status;
@@ -65,14 +67,25 @@ public final class LeaderAwareTaskClient implements AutoCloseable {
     }
 
     public GetTaskStatusResponse getTaskStatus(GetTaskStatusRequest request) throws InterruptedException {
+        return getTaskStatus(request, config.retryTimeoutMs());
+    }
+
+    /** Caps this query's routing budget, so callers can enforce a larger operation's deadline. */
+    public GetTaskStatusResponse getTaskStatus(GetTaskStatusRequest request, long timeoutMs) throws InterruptedException {
         Objects.requireNonNull(request, "request");
-        return call(stub -> stub.getTaskStatus(request), response -> "");
+        if (timeoutMs <= 0) throw new IllegalArgumentException("Query timeout must be positive");
+        return call(stub -> stub.getTaskStatus(request), response -> "", Math.min(config.retryTimeoutMs(), timeoutMs));
     }
 
     private <T> T call(Function<ClientSchedulerServiceGrpc.ClientSchedulerServiceBlockingStub, T> rpc,
                        Function<T, String> responseLeader) throws InterruptedException {
+        return call(rpc, responseLeader, config.retryTimeoutMs());
+    }
+
+    private <T> T call(Function<ClientSchedulerServiceGrpc.ClientSchedulerServiceBlockingStub, T> rpc,
+                       Function<T, String> responseLeader, long timeoutMs) throws InterruptedException {
         long started = nanoTime.getAsLong();
-        long budget = TimeUnit.MILLISECONDS.toNanos(config.retryTimeoutMs());
+        long budget = TimeUnit.MILLISECONDS.toNanos(timeoutMs);
         var pending = new ArrayDeque<String>();
         var attempted = new HashSet<String>();
         enqueueRound(pending);

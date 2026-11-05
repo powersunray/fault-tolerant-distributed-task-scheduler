@@ -76,6 +76,10 @@ passed. These are two individual observations, not averages or SLAs.
 
 ## Scope and limitations
 
+**Historical BIEU-04/05 Docker notes:** The next paragraph records the pre-NAM-06
+verification gap and single-endpoint setup. For current `SCHEDULER_ADDRESSES`
+configuration and the successful final Docker demos, use the [NAM-06 runbook](NAM-06.md).
+
 Full three-scheduler Docker Compose runtime recovery remains unverified and is
 deferred to NAM-06 integration. The previous host verification attempt encountered
 Docker Desktop HTTP 500 responses from its engine APIs.

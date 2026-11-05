@@ -188,23 +188,24 @@ three-node cluster cannot elect a leader; the client then exhausts its retry win
 In another terminal from repository root:
 
 ```bash
-cd client
+mvn clean package -DskipTests
 SCHEDULER_ADDRESSES=node-1@localhost:50051,node-2@localhost:50052,node-3@localhost:50053 \
-mvn org.codehaus.mojo:exec-maven-plugin:3.5.0:java \
-  -Dexec.mainClass=vn.edu.hcmut.distsys.client.TaskClient
+java -jar client/target/client-1.0-SNAPSHOT.jar submit demo-001 "FIBONACCI 10"
+java -jar client/target/client-1.0-SNAPSHOT.jar status <task_id>
+java -jar client/target/client-1.0-SNAPSHOT.jar wait <task_id> 30
 ```
 
 Expected client output includes:
 
 ```text
-Task submitted successfully
-status=PENDING
-leaderId=node-2
+task_id=<generated-id> status=PENDING leader_id=node-2
 ```
 
 `node-2` is illustrative; whichever scheduler wins the election supplies its own ID.
-The CLI still uses a fixed demo request ID/payload. Submission is repository-backed:
-repeating it against the same leader process returns the same task ID/current state.
+Submission is majority-committed: repeating the key and payload returns the same
+logical task, including after a leader change with the surviving quorum. Conflicting
+payloads under the same key return `INVALID_ARGUMENT`. CLI values are UTF-8 form
+encoded; status/wait print state, attempt, worker and result. Wait is bounded.
 Only the leader dispatches. If it has no healthy registered workers, eligible tasks
 remain `PENDING`; workers that receive assignments execute/report through BIEU-02.
 
@@ -230,12 +231,14 @@ and retries transient transport/election errors within finite deadlines. The sam
 request ID/payload is retained on every retry. Other application errors propagate
 without endless retry. The same client object can discover a newly elected leader.
 
-Workers are **not** leader-aware: they still register/heartbeat/report to their one
-configured scheduler (`scheduler-1` in Compose), which may not be the elected leader.
-The leader may therefore have no worker entries, and worker results are not rerouted.
-Client failover also does not preserve old-leader tasks: repositories/idempotency
-are process-local until HUY-04. If acceptance is followed by response loss and leader
-failure, retrying the same key on a new leader may create another logical task.
+Workers share leader discovery across registration, heartbeat and reports. Compose
+supplies all three internal endpoints in `SCHEDULER_ADDRESSES`. Local workers use
+the same three-localhost default as the client. Explicit legacy
+`SCHEDULER_HOST`/`SCHEDULER_PORT` selects deprecated single-endpoint mode; mixing
+legacy values with `SCHEDULER_ADDRESSES` is rejected. Blank/malformed address lists
+fail startup. A new leader reconstructs its local worker registry by re-registration;
+committed task state/idempotency is reconstructed through the replicated log.
+Logs, votes and state remain in memory: simultaneous majority loss is not durable.
 
 The scheduler accepts positive `DISPATCH_INTERVAL_MS` (default `250`) and
 `ASSIGNMENT_TIMEOUT_MS` (default `2000`) environment values. Delivery failure requeues
@@ -265,6 +268,22 @@ queryable results, heartbeat during long tasks, and worker kill/restart detectio
 The old fixed-ID `WorkerRpcSmokeClient` does not establish an owned task in the
 scheduler repository, so it is no longer a complete execution demo. NAM-03 must
 record `ASSIGNED` before calling the worker, as described in [BIEU-02](BIEU-02.md).
+
+### NAM-06 demonstrations
+
+After packaging, with Docker running, execute any of the independent scenarios:
+
+```bash
+./scripts/demo-normal.sh
+./scripts/demo-worker-failure.sh
+./scripts/demo-leader-failure.sh
+```
+
+Each creates and cleans up its own isolated six-container project, with dynamic
+host ports and unchanged worker endpoint configuration through failover. See the
+[NAM-06 runbook](NAM-06.md) for assertions, timeouts, measurement CSVs, repeated
+packaged-process runs and final Docker evidence. Real normal, worker-failure and
+leader-failure demos passed with isolated cleanup; mock tests cover orchestration only.
 
 ## 7. Before starting a feature
 

@@ -3,24 +3,29 @@ package vn.edu.hcmut.distsys.worker;
 import io.grpc.Channel;
 import io.grpc.StatusRuntimeException;
 import vn.edu.hcmut.distsys.proto.WorkerHeartbeatRequest;
-import vn.edu.hcmut.distsys.proto.WorkerRegistrationRequest;
-import vn.edu.hcmut.distsys.proto.WorkerSchedulerServiceGrpc;
 
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
+/** Independent bounded control cycles, so a result waiting for commit cannot starve heartbeats. */
 public final class WorkerHeartbeatClient implements AutoCloseable {
     private final WorkerConfig worker;
     private final HeartbeatConfig config;
-    private final WorkerSchedulerServiceGrpc.WorkerSchedulerServiceBlockingStub stub;
+    private final LeaderAwareWorkerSchedulerClient scheduler;
     private final ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
     private boolean started;
 
-    public WorkerHeartbeatClient(Channel channel, WorkerConfig worker, HeartbeatConfig config) {
+    public WorkerHeartbeatClient(LeaderAwareWorkerSchedulerClient scheduler, WorkerConfig worker, HeartbeatConfig config) {
         this.worker = worker;
         this.config = config;
-        stub = WorkerSchedulerServiceGrpc.newBlockingStub(channel);
+        this.scheduler = scheduler;
+    }
+
+    /** Single-channel compatibility/test helper; production injects the shared scheduler client. */
+    public WorkerHeartbeatClient(Channel channel, WorkerConfig worker, HeartbeatConfig config) {
+        this(LeaderAwareWorkerSchedulerClient.forChannel(channel, worker, config,
+                new ExecutionConfig(1, 16, 3000, 1000)), worker, config);
     }
 
     public synchronized void start() {
@@ -31,24 +36,24 @@ public final class WorkerHeartbeatClient implements AutoCloseable {
 
     public void sendOnce() {
         try {
-            var heartbeat = WorkerHeartbeatRequest.newBuilder().setWorkerId(worker.workerId())
-                    .setTimestampMs(System.currentTimeMillis()).build();
-            boolean accepted = stub.withDeadlineAfter(config.rpcTimeoutMs(), TimeUnit.MILLISECONDS)
-                    .sendHeartbeat(heartbeat).getAccepted();
-            if (!accepted) {
-                var registration = WorkerRegistrationRequest.newBuilder().setWorkerId(worker.workerId())
-                        .setHost(worker.host()).setPort(worker.port()).build();
-                boolean registered = stub.withDeadlineAfter(config.rpcTimeoutMs(), TimeUnit.MILLISECONDS)
-                        .registerWorker(registration).getAccepted();
-                System.out.println("[Worker " + worker.workerId() + "] Heartbeat re-registration accepted=" + registered);
-            }
+            scheduler.sendHeartbeat(WorkerHeartbeatRequest.newBuilder().setWorkerId(worker.workerId())
+                    .setTimestampMs(System.currentTimeMillis()).build());
         } catch (StatusRuntimeException exception) {
             System.out.println("[Worker " + worker.workerId() + "] Heartbeat failed: " + exception.getStatus().getCode());
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
         }
     }
 
     @Override
     public void close() {
         executor.shutdownNow();
+        try {
+            if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+                System.err.println("Worker heartbeat termination could not be confirmed");
+            }
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+        }
     }
 }

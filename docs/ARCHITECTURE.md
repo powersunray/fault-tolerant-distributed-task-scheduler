@@ -1,163 +1,141 @@
 # Architecture
 
-## Final topology
+## Process topology
 
-The final project architecture is a **3-node scheduler cluster plus a separate worker pool**.
-
-This matches the current Maven module boundaries (`scheduler-node` and `worker`) and keeps coordination/replication concerns separate from task execution.
+The Java 21 Maven modules implement a **three-node scheduler cluster and a separate
+worker pool**. Docker Compose starts three schedulers and three workers. Clients
+and workers know all scheduler endpoints; neither assumes `node-1` is the leader.
 
 ```text
-                         Client
-                           |
-                    gRPC submit/query
-                           |
-             +-------------+-------------+
-             |             |             |
-             v             v             v
-        Scheduler-1   Scheduler-2   Scheduler-3
-        FOLLOWER /    FOLLOWER /    FOLLOWER /
-        CANDIDATE /   CANDIDATE /   CANDIDATE /
-        LEADER        LEADER        LEADER
-             \             |             /
-              \---- election / replication ----/
-                           |
-                    current Leader only
-                           |
-              +------------+------------+
-              |            |            |
-              v            v            v
-           Worker-1     Worker-2     Worker-3
+                    Client (submit / status)
+                              |
+                       leader-aware routing
+                              |
+             +----------------+----------------+
+             |                |                |
+        Scheduler-1      Scheduler-2      Scheduler-3
+        F / C / L        F / C / L        F / C / L
+             +---- RequestVote / AppendEntries ----+
+                              |
+                     ready leader dispatch
+                              |
+             +----------------+----------------+
+             |                |                |
+          Worker-1         Worker-2         Worker-3
+             +---- leader-aware register / heartbeat / reports
 ```
 
-Only one scheduler is the valid leader for a term. The leader accepts scheduler-state mutations and dispatches tasks. Followers participate in election and scheduler-state replication.
+Workers execute tasks and follow the result of scheduler election. They never vote
+or stand as election candidates. Shared Protobuf contracts and routing/endpoint
+helpers live in `common`; scheduler coordination lives in `scheduler-node`,
+execution in `worker`, and public submit/status/wait commands in `client`.
 
-Workers do not participate in leader election. They register with the current leader, receive tasks, execute them, send heartbeats, and report results.
+## Dynamically elected coordinator
 
-## Current Docker baseline
+In Chapter 8 terminology, the leader is the dynamically elected coordinator and
+the workers are its agents. Election safety uses terms, one vote per term and a
+majority, with the log-up-to-date vote rule. Randomized timeouts and periodic
+AppendEntries heartbeats provide election liveness when a majority survives and
+communication stabilizes. This is a **Raft-inspired subset**, not full Raft or a
+second distributed mutual-exclusion algorithm.
 
-`docker-compose.yml` starts:
+A newly elected leader becomes ready after its current-term no-op commits. The
+shared production `LeaderAuthority.forNode(coordination, log::isReady)` gates
+worker RPCs and dispatch. Followers/candidates reject client and worker RPCs with
+`FAILED_PRECONDITION`, description `NOT_LEADER`, and an optional `leader-id` trailer
+from shared `LeaderRouting`. Unready leaders reject worker RPCs without a self-hint;
+client status returns `UNAVAILABLE` while catching up. New submissions use the
+leader's proposal/commit path and answer after commit.
 
-- three scheduler containers (`scheduler-1`..`scheduler-3`, node IDs `node-1`..`node-3`) on host ports 50051-50053, each configured through `NODE_ID`, `PORT`, and `PEER_LIST` (see `docs/TECHNICAL_SPEC.md` section 9.6);
-- worker-1 on port 50061;
-- worker-2 on port 50062;
-- worker-3 on port 50063.
+Role/registry decisions share the coordination monitor; network RPCs and commit
+waits do not hold it. An isolated old leader may retain its local role until it
+learns a higher term. There is no quorum lease: inability to commit without a
+majority, rather than immediate role demotion, protects new task-state mutations.
 
-This is intentionally only a communication/deployment baseline. It will later be expanded to three scheduler containers when leader election work begins.
+## Replicated task state
 
-## Core communication paths
+Client submission, assignment, requeue, start, exhaustion and result operations use
+`TaskCommands` and `ReplicatedTaskLog`. Only committed entries are applied, in order,
+by `TaskEventApplier` to each node's local `InMemoryTaskRepository`. Events contain
+settled values and conditional ownership/state observations for deterministic replay.
+A leader commits through an entry of its current term with majority acknowledgement.
 
-### Client -> Scheduler
+`SubmitTask` uses `client_request_id` as its idempotency key. Matching payloads return
+the same task; conflicting payloads return `INVALID_ARGUMENT`. Committed tasks and
+keys reach replacement leaders through the log. Clients retain the same immutable
+request through bounded routing retries. Status queries also require a ready leader,
+so a follower's local repository cannot cause a false authoritative `NOT_FOUND`.
 
-Defined by `ClientSchedulerService`.
+The dispatcher selects pending tasks from repository state, with no separate queue,
+and round-robins over healthy workers in stable worker-ID order. Assignment commits
+before `AssignTask` is delivered to the worker's advertised host/port. Each delivery
+has a finite deadline and closes its channel. Delivery failure conditionally requeues
+only the unchanged assignment for a later cycle.
 
-Current NAM-02 behavior:
-- `SubmitTask` atomically creates/retrieves a task by `client_request_id`;
-- a new request receives a scheduler-generated UUID and starts in `PENDING`;
-- a matching duplicate returns the existing task's current ID/state;
-- conflicting payloads under the same key return `INVALID_ARGUMENT`;
-- NAM-05 routes submission and status queries to the leader; only that leader returns `NOT_FOUND` for unknown IDs;
-- followers/candidates return `FAILED_PRECONDITION` / `NOT_LEADER`, with optional `leader-id` trailing metadata;
-- successful submission reports the serving leader's own ID.
+Attempts start at 0. Assignment consumes the next attempt; requeue retains it.
+`MAX_TASK_ATTEMPTS` defaults to 3, including the first assignment. Exhaustion commits
+`FAILED` without another delivery. Worker execution failure is terminal. A current
+worker/attempt must report start before its result can commit. Stale/duplicate
+results return `accepted=false`; only one terminal result for the current logical
+attempt can commit. Physical execution remains at-least-once.
 
-The server injects one shared in-memory repository into the service. These are
-process-local operations. The client maps leader hints through its configured
-`SCHEDULER_ADDRESSES`, retries within finite deadlines, and can discover a new
-leader using the same client instance. Committed tasks and idempotency keys reach the
-new leader through the replicated log (`docs/TECHNICAL_SPEC.md` section 10.5).
+## Worker routing and recovery
 
-### Scheduler -> Worker
+Each worker shares one `LeaderAwareWorkerSchedulerClient` across registration,
+heartbeat and task reporting, with one channel per configured endpoint, a shared
+leader cache and single-flight registration. A configured leader hint is prioritized;
+unknown/cyclic/unreachable hints fall back through a bounded endpoint round.
 
-Defined by `SchedulerWorkerService`.
+Registration and reports retry transient failures while the worker lives, preserving
+the exact immutable report. Heartbeat routing is bounded per cycle. A heartbeat
+`accepted=false` means the ready leader does not know the worker, so registration
+is retried there. A report `accepted=false` is a logical rejection and stops retries;
+`UNAVAILABLE`/`DEADLINE_EXCEEDED` mean uncertainty and allow safe retry. Shutdown
+interrupts waits and closes channels. Workers execute bounded `SLEEP`, `FIBONACCI`
+and `PRIME_COUNT` tasks outside scheduler processes.
 
-NAM-03 starts one polling `TaskDispatcher` with the shared repository and worker
-registry. Each cycle selects a creation-time/task-ID ordered snapshot of pending
-tasks and uses round-robin over `listHealthyWorkers()` in stable worker-ID order.
-An atomic repository claim rechecks `PENDING`, records worker ownership, and
-increments the attempt before sending `AssignTask`. Initial assignment uses attempt 1.
-Repository state is authoritative; there is no independent pending queue.
-NAM-05 gates runtime exhaustion/claim mutations under the local coordination role
-lock and rechecks leadership before delivery. Followers/candidates do no new work.
-An unchanged claim is compensated if step-down is observed before delivery; the
-network call itself remains outside the lock. An assignment is delivered only after
-it commits. Assignments are not term-fenced at the worker, so a final-check/role-change
-race remains; its delivered attempt is committed and a stale result is rejected by attempt.
+`WorkerRegistry` remains process-local and ephemeral. Scheduler receipt time drives
+`HEALTHY -> SUSPECTED -> UNAVAILABLE`. Timeout is suspicion, not proof of failure.
+The ready leader conditionally commits recovery of unchanged unfinished ownership
+observations for unavailable workers; a later claim consumes the next attempt.
 
-The assignment client uses the worker's advertised host/port, a finite RPC deadline,
-and a channel closed after each call. An ACK with `accepted=true` leaves `ASSIGNED`.
-Rejection/error/deadline conditionally requeues only the unchanged assignment,
-clears ownership, and retains the consumed attempt. It is eligible again in a later
-cycle with the next attempt number. A cycle never immediately retries its own failure.
-Server shutdown stops dispatch and cancels in-flight delivery.
+On takeover, inherited observations receive `WORKER_FAILURE_TIMEOUT_MS` grace so
+surviving workers can re-register. Grace protects them even against stale local
+`UNAVAILABLE` entries, without delaying ordinary recovery of current-leader work.
+After grace, inherited `ASSIGNED` work and `RUNNING` work of unknown/unavailable
+owners are recovered. A known surviving owner can finish its original running
+attempt. Registration cannot undo a recovery event already proposed and committed.
+An empty/restarted follower catches up from the leader without becoming a second
+coordinator; tests verify its local applied state, not only routed status responses.
 
-Ambiguous transport failure can lead to duplicate physical execution after requeue;
-this is at-least-once behavior, not exactly-once. BIEU-02 owns execution/result
-reporting, NAM-04 owns result validation/retry limits, and BIEU-03/BIEU-04 own ongoing
-worker liveness and failed-worker recovery. BIEU-03 heartbeat timeouts now determine
-worker health. Client/dispatcher role authorization is implemented; majority-committed
-dispatch is not. Exhausted pending tasks fail without another assignment RPC.
+## Runtime and verification
 
-Current assignment behavior:
-- scheduler sends `TaskAssignmentRequest`;
-- worker validates ownership/status and queues the task in a bounded executor;
-- worker returns acceptance, then reports start and terminal result separately.
+The base Compose file exposes schedulers at localhost ports 50051–50053 and workers
+at 50061–50063. Internal peer lists use service names. Workers receive
+`SCHEDULER_ADDRESSES=node-1@scheduler-1:50051,node-2@scheduler-2:50051,node-3@scheduler-3:50051`.
+Clients use host-reachable addresses; `PEER_LIST` is not client configuration.
 
-Workers now execute `SLEEP`, `FIBONACCI`, and `PRIME_COUNT` through a bounded pool.
-The dispatcher must record `ASSIGNED` before sending the assignment. See [BIEU-02](BIEU-02.md).
+Packaged-process tests run real shaded scheduler, worker and client JARs over gRPC:
+normal/idempotent execution, worker failure, surviving-worker leader failover,
+combined leader/worker failure, follower restart and no-majority rejection. Optional
+`SCHEDULER_DIAGNOSTICS=true` emits read-only local snapshots/committed-event
+observations, not another control protocol. It is off by default.
 
-### Worker -> Scheduler
+[The NAM-06 runbook](NAM-06.md) describes isolated Compose demos, bounded assertions,
+monotonic recovery measurements and actual observed results. Compose syntax is
+validated. Final Docker verification built and started isolated six-container stacks
+and passed normal, worker-failure and leader-failure demos with isolated cleanup.
 
-Defined by `WorkerSchedulerService`.
+## Architectural limitations
 
-Implemented BIEU-01/02/03 behavior:
-- worker registration with configured advertised addresses;
-- a shared in-memory registry with atomic duplicate-ID replacement;
-- immutable worker listings for the NAM-03 dispatcher;
-- `ReportTaskStarted` and `ReportTaskResult` with atomic task ownership/attempt validation;
-- terminal success/failure output available through client task-status queries.
-- periodic heartbeat with scheduler receipt-time liveness tracking and re-registration.
-
-Registration marks workers healthy initially; missed heartbeats lead to `SUSPECTED`
-then `UNAVAILABLE`. Only currently healthy workers appear in dispatcher listings.
-Workers still use one configured scheduler for registration, heartbeats, and results;
-NAM-05 does not redirect these RPCs. A leader different from that scheduler may have
-an empty worker registry. Worker leader routing and replication remain unimplemented.
-BIEU-04 scans unfinished tasks before each leader dispatch cycle and requeues
-unchanged tasks of currently unavailable workers. Role, health and task checks use
-coordination -> registry -> repository lock order; no network call holds these locks.
-Recovery assumes workers report to the scheduler that owns their tasks.
-See [BIEU-01](BIEU-01.md), [BIEU-02](BIEU-02.md), and [BIEU-03](BIEU-03.md).
-
-### Scheduler <-> Scheduler
-
-Defined by `SchedulerCoordinationService`.
-
-Planned responsibilities:
-- leader heartbeat;
-- vote requests;
-- scheduler-state replication.
-
-The current RPC definitions are a baseline contract and may be extended when election and replicated-log implementation starts. Any breaking `.proto` change must be reviewed by the whole team.
-
-## Failure model
-
-Core scope assumes crash-stop / crash-recovery failures, not Byzantine behavior.
-
-The project uses timeout-based **failure suspicion**. A timeout does not prove physical failure; it only causes the system to suspect a node and begin the relevant recovery action.
-
-## Final correctness goals
-
-The final system should demonstrate:
-
-- one valid scheduler leader per election term;
-- task state replicated to a majority before being treated as committed;
-- worker failure detection and unfinished-task reassignment;
-- leader failure detection and automatic re-election;
-- stale task results rejected using task attempt numbers;
-- duplicate client submissions deduplicated by an idempotency key;
-- restarted scheduler follower catching up before participating normally.
-
-## Clarification relative to TECHNICAL_SPEC v1.0
-
-`TECHNICAL_SPEC.md` was written before the repository modules were finalized and describes scheduler-capable nodes as also containing worker executors.
-
-For implementation, this document defines the chosen module topology: **scheduler nodes and workers are separate processes**. The distributed-systems semantics remain the same; only process/module boundaries are clarified.
+- Logs, task state, terms and votes are in memory; there is no durable Raft storage,
+  snapshot or compaction. Minority restart/catch-up is covered; simultaneous loss
+  of a majority can lose committed state and restart can weaken voting guarantees.
+- WorkerRegistry is local; workers must re-register after leader change. There is
+  no worker incarnation fencing, so restarting the same ID can hide lost execution.
+- Physical execution is at-least-once. Ambiguous delivery or takeover recovery can
+  execute a task again; attempt checks suppress stale logical results.
+- Assignments have no term fence at workers. A final authority check can race with
+  step-down; no claim of full Raft fencing or exactly-once execution is made.
+- There is no quorum lease or quorum-loss role demotion, dynamic membership,
+  authentication or Byzantine fault tolerance. Membership is statically configured.

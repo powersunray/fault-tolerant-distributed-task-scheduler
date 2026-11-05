@@ -50,8 +50,9 @@ The repository currently provides:
 
 - Java 21 LTS + Maven multi-module build;
 - Protobuf/gRPC code generation;
-- leader-aware Client -> Scheduler submission/status queries with bounded failover and process-local client-request idempotency;
-- worker registration, bounded task execution, result reporting, and heartbeat liveness;
+- Raft-inspired leader election, majority-committed task-state replication and follower catch-up;
+- leader-aware Client -> Scheduler submission/status queries with bounded failover and replicated client-request idempotency;
+- leader-aware worker registration/re-registration, bounded execution, result reporting and heartbeat liveness;
 - leader-gated registered-worker round-robin dispatch with bounded `AssignTask` RPCs and delivery-failure requeue;
 - executable shaded JARs;
 - Docker Compose with three scheduler nodes and three workers;
@@ -59,9 +60,10 @@ The repository currently provides:
 - PR template and contribution workflow.
 
 Worker-failure recovery and process tests are described in [BIEU-04/05](docs/BIEU-04.md).
-Replicated task-state failover and worker leader routing remain
-unfinished. Client failover does not preserve old-leader tasks or cross-leader
-idempotency. See `docs/CURRENT_STATUS.md` for implemented behavior and limitations.
+NAM-06 verifies normal scheduling, worker/leader failure, combined failure, and
+follower restart using packaged Java processes. Workers discover the elected leader;
+committed task state and idempotency survive minority scheduler failure. State is
+in memory only. See `docs/CURRENT_STATUS.md` for coverage and limitations.
 
 ## Quick build
 
@@ -95,6 +97,54 @@ docker compose down
 ```
 
 For macOS Apple Silicon and Windows setup details, manual RPC smoke tests, troubleshooting, and Git workflow, see [docs/ONBOARDING.md](docs/ONBOARDING.md).
+
+## Client commands
+
+After packaging and starting the cluster, use the executable client JAR:
+
+```bash
+java -jar client/target/client-1.0-SNAPSHOT.jar submit demo-001 "FIBONACCI 10"
+java -jar client/target/client-1.0-SNAPSHOT.jar status <task_id>
+java -jar client/target/client-1.0-SNAPSHOT.jar wait <task_id> 30
+```
+
+`SCHEDULER_ADDRESSES` defaults to
+`node-1@localhost:50051,node-2@localhost:50052,node-3@localhost:50053`.
+Output is one line of `key=value` fields; values use UTF-8 form encoding (`+` for
+spaces, percent escapes for special characters). Status/wait include task ID,
+state, attempt, assigned worker, and result. Exit codes: `0` success, `1` terminal
+task failure from wait, `2` invalid CLI/configuration, `3` wait timeout, `4` RPC
+error, and `130` interruption. Wait polls within an overall deadline, including
+leader-routing retries.
+
+Run the focused system scenarios without requiring Docker:
+
+```bash
+mvn -pl worker -am verify \
+  -Dtest=TaskClientTest,SchedulerDiagnosticsTest \
+  -Dsurefire.failIfNoSpecifiedTests=false \
+  -Dit.test=FullSystemProcessIT,CombinedFailureProcessIT,WorkerLeaderFailoverIT
+```
+
+## Reproducible demonstrations
+
+With Java 21, Python 3, Docker Compose and a running Docker daemon:
+
+```bash
+mvn clean package -DskipTests
+./scripts/demo-normal.sh
+./scripts/demo-worker-failure.sh
+./scripts/demo-leader-failure.sh
+python3 scripts/lib/demo-support.py summarize results/nam06-recovery-metrics.csv
+```
+
+Each script builds and starts its own three-scheduler/three-worker Compose project,
+uses allocated localhost ports, discovers the actual leader, asserts the result,
+and removes its containers on exit. Existing Compose stacks are left alone. Failure
+demos append monotonic elapsed times to the ignored CSV above. Follower catch-up
+and stale-report replay are verified by packaged-process tests. See the
+[NAM-06 runbook and measured evidence](docs/NAM-06.md) for timeouts, cleanup,
+repeatability, limitations and successful final Docker runtime verification.
 
 ## Development workflow
 

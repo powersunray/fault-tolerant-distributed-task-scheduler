@@ -136,10 +136,19 @@ class ReplicationClusterTest {
 
         assertEquals(first.get(5, TimeUnit.SECONDS).taskId(), second.get(5, TimeUnit.SECONDS).taskId());
         var conflict = leader.commands().submit("race", "one");
-        var other = leader.commands().submit("race", "two");
-        conflict.get(5, TimeUnit.SECONDS);
-        var failure = assertThrows(ExecutionException.class, () -> other.get(5, TimeUnit.SECONDS));
-        assertInstanceOf(IllegalArgumentException.class, failure.getCause());
+        // A committed key rejects synchronously; an in-flight conflict rejects through its future.
+        var failure = assertThrows(IllegalArgumentException.class, () -> {
+            try {
+                leader.commands().submit("race", "two").get(5, TimeUnit.SECONDS);
+            } catch (ExecutionException exception) {
+                throw assertInstanceOf(IllegalArgumentException.class, exception.getCause());
+            }
+        });
+        assertEquals("client_request_id already exists with a different payload", failure.getMessage());
+        TaskRecord accepted = conflict.get(5, TimeUnit.SECONDS);
+        assertEquals("one", accepted.payload());
+        assertEquals(accepted, leader.tasks().findByClientRequestId("race").orElseThrow());
+        assertEquals(2, leader.tasks().listPendingTasks().size());
     }
 
     @Test

@@ -6,6 +6,14 @@
 
 ## What already works
 
+### BIEU-06 worker report draft
+
+[The worker report first draft](BIEU-06.md) covers worker architecture, failure
+detection, task reassignment, measured worker-failure results, and limitations.
+It distinguishes historical process and Docker observations and records a fresh
+Java 21 full-reactor verification on 2026-11-08. Final report assembly, slides,
+and teammate review remain outstanding.
+
 ### NAM-06 Phase 3: demonstrations and recovery measurements
 
 `scripts/demo-normal.sh`, `demo-worker-failure.sh` and `demo-leader-failure.sh`

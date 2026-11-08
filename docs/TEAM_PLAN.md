@@ -174,6 +174,8 @@ Deliverables:
 ### BIEU-06 — Report ownership
 **Target:** 25/11
 
+First report draft: [BIEU-06 worker architecture, failure detection, and recovery](BIEU-06.md).
+
 Own first draft of:
 - worker architecture;
 - failure detection;

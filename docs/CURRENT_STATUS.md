@@ -6,6 +6,16 @@
 
 ## What already works
 
+### HUY-06 election and replication report draft
+
+[The election and replication report first draft](HUY-06.md) covers the election
+protocol, term and quorum reasoning, scheduler-state replication, and leader-failure
+and catch-up results. `LeaderFailoverProcessIT` adds a repeatable packaged-process
+experiment: three scheduler JVMs, repeated leader kills, committed-state checks,
+old-leader catch-up, and one leader per term across all process generations
+(3 rounds in the normal build, 5 rounds per run for the reported evidence).
+Final report assembly, slides, and teammate review remain outstanding.
+
 ### BIEU-06 worker report draft
 
 [The worker report first draft](BIEU-06.md) covers worker architecture, failure

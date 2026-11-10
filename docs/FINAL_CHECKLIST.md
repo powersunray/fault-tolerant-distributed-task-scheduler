@@ -10,9 +10,11 @@ Unchecked export/review/submission items prevent a submission-ready claim.
 - [x] Local `develop` synchronized with `origin/develop` by fast-forward.
 - [x] Starting working tree clean before final assembly.
 - [x] NAM-06, BIEU-06 and HUY-06 implementation/report sources merged into develop.
-- [x] Submission sources available on develop; no feature branch checkout required.
+- [ ] Integrated `FINAL_*` documents available directly on `develop` after PR #41 merges;
+  until then, they remain on `docs/final-project-assembly`.
+- [x] Final assembly changes committed and pushed on `docs/final-project-assembly`, under review in PR #41.
 - [ ] Final reviewed assembly changes accepted through the human-approved workflow.
-- [ ] Final submission working tree clean; this draft is intentionally uncommitted for review.
+- [ ] After PR #41 merges, synchronize local `develop` and confirm a clean working tree.
 - [x] Hygiene check confirms no generated JARs/classes, target outputs, scratch CSVs or logs tracked.
 
 ## Build
@@ -61,11 +63,11 @@ Observed on 2026-11-10; issue state changes remain human actions.
 |---|---|---|
 | [NAM-06 #6](https://github.com/powersunray/fault-tolerant-distributed-task-scheduler/issues/6) | Closed | Implementation/integration merged; review these final academic drafts |
 | [BIEU-06 #12](https://github.com/powersunray/fault-tolerant-distributed-task-scheduler/issues/12) | Closed | Worker report first draft merged |
-| [HUY-06 #18](https://github.com/powersunray/fault-tolerant-distributed-task-scheduler/issues/18) | Open | PR #40 is merged and its draft/test are on develop; human may close after confirming acceptance |
+| [HUY-06 #18](https://github.com/powersunray/fault-tolerant-distributed-task-scheduler/issues/18) | Closed | Implementation, tests and report draft merged into `develop`, including PR #40 |
 
-The open-issue search returned only #18. It represents post-merge housekeeping,
-not evidence of an unimplemented election/replication feature. No issue is closed
-or changed by this assembly task.
+The final project issue audit now returns zero open issues. Technical correctness
+remains supported by PR #40 and the recorded tests/CI, not by issue closure.
+No issue state is changed by this documentation correction.
 
 ## Submission and rehearsal
 

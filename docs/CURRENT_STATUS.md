@@ -6,6 +6,16 @@
 
 ## What already works
 
+### Final integrated academic drafts
+
+[FINAL_REPORT.md](FINAL_REPORT.md) integrates the architecture, task/worker recovery,
+coordination reasoning, separately attributed experiments, limitations and team
+contributions. [FINAL_SLIDES.md](FINAL_SLIDES.md) provides 12 slides with visuals
+and speaker notes; [FINAL_DEMO.md](FINAL_DEMO.md) covers the three existing demos.
+[FINAL_CHECKLIST.md](FINAL_CHECKLIST.md) records the post-HUY-06 baseline, fresh
+verification, issue housekeeping and remaining human review/export/rehearsal steps.
+These are final drafts, not exported submission artifacts.
+
 ### HUY-06 election and replication report draft
 
 [The election and replication report first draft](HUY-06.md) covers the election
@@ -14,15 +24,16 @@ and catch-up results. `LeaderFailoverProcessIT` adds a repeatable packaged-proce
 experiment: three scheduler JVMs, repeated leader kills, committed-state checks,
 old-leader catch-up, and one leader per term across all process generations
 (3 rounds in the normal build, 5 rounds per run for the reported evidence).
-Final report assembly, slides, and teammate review remain outstanding.
+The integrated report and slide-content drafts are linked above; member review,
+export and rehearsal remain.
 
 ### BIEU-06 worker report draft
 
 [The worker report first draft](BIEU-06.md) covers worker architecture, failure
 detection, task reassignment, measured worker-failure results, and limitations.
 It distinguishes historical process and Docker observations and records a fresh
-Java 21 full-reactor verification on 2026-11-08. Final report assembly, slides,
-and teammate review remain outstanding.
+Java 21 full-reactor verification on 2026-11-08. Integrated academic drafts are
+linked above; member review, export and rehearsal remain.
 
 ### NAM-06 Phase 3: demonstrations and recovery measurements
 
@@ -45,8 +56,8 @@ Final verification closed that gap: the daemon was available, Compose images bui
 and isolated six-container stacks started successfully. Normal, worker-failure and
 leader-failure demos passed sequentially; cleanup removed their containers/networks
 and preserved all four unrelated existing containers. The one-run Docker observations
-are recorded separately from the three-run process measurements. Report/slides and
-final review remain outstanding.
+are recorded separately from the three-run process measurements. Final member
+review, export and rehearsal remain outstanding.
 
 ### NAM-06 Phase 2: packaged full-system scenarios and client CLI
 
@@ -78,8 +89,8 @@ remain outside coordination locks. Consensus and task transitions are unchanged.
 
 Compose retains three schedulers, static peer lists, and three workers with full
 scheduler endpoint lists. Full Compose runtime execution still requires a usable
-Docker daemon. Phase 3 adds demo scripts and recorded measurements; final
-report/slides assembly remains separate work.
+Docker daemon. Phase 3 adds demo scripts and recorded measurements; integrated
+academic drafts are linked above.
 
 ### NAM-06 Phase 1: worker leader routing
 
@@ -489,7 +500,7 @@ Read in this order:
 ## Not implemented yet
 
 - durable storage, snapshots, dynamic membership, quorum leases and worker incarnation fencing;
-- final report/slides assembly and PR CI/review.
+- final artifact export, member review, rehearsal and submission checks.
 
 ## Known temporary hard-coding
 

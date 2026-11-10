@@ -259,6 +259,8 @@ Acceptance:
 ### HUY-06 — Leader failure tests and report ownership
 **Target:** 25/11
 
+First report draft: [HUY-06 election, term and quorum reasoning, and scheduler replication](HUY-06.md).
+
 Own first draft of:
 - election protocol;
 - term/quorum reasoning;

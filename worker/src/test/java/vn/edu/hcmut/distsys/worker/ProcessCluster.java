@@ -91,6 +91,11 @@ final class ProcessCluster implements AutoCloseable {
     long workerPid(String id) { return workers.get(id).pid(); }
     boolean workerAlive(String id) { return workers.get(id).isAlive(); }
     String log(String id) { return read(logs.get(id)); }
+    /** Every line logged by every scheduler process, including restarted generations. */
+    List<String> schedulerLogLines() {
+        return allLogs.stream().filter(path -> path.getFileName().toString().startsWith("node-"))
+                .flatMap(path -> read(path).lines()).toList();
+    }
     void stopWorker(String id) throws Exception { kill(workers.get(id)); }
     void stopScheduler(String id) throws Exception { kill(schedulers.get(id)); }
 

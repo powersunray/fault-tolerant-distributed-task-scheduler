@@ -42,6 +42,11 @@ Use this reading order when joining the project or returning after a break:
 
 After that, read the Java source files for the subsystem assigned to you.
 
+Final academic drafts: [integrated report](docs/FINAL_REPORT.md),
+[12-slide content plan](docs/FINAL_SLIDES.md), [live-demo plan](docs/FINAL_DEMO.md),
+and [verification/submission checklist](docs/FINAL_CHECKLIST.md). These synthesize
+the merged NAM-06, BIEU-06 and HUY-06 evidence; member review, export and rehearsal remain.
+
 > For a quick project overview, a lecturer or reviewer can usually start with this README, then read `docs/ARCHITECTURE.md` and `docs/TECHNICAL_SPEC.md`.
 
 ## Current baseline
